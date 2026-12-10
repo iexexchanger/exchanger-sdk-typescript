@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.test-build/
+*.tsbuildinfo
+*.tgz
+.env*
+!.env.example
+.DS_Store
+AGENTS.md
+AGENTS.override.md

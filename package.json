@@ -1,0 +1,51 @@
+{
+    "name": "@iexexchanger/exchanger-sdk",
+    "version": "0.1.0",
+    "private": true,
+    "description": "TypeScript SDK for the iEXExchanger Public API v3 and webhook deliveries.",
+    "license": "UNLICENSED",
+    "type": "module",
+    "engines": {
+        "node": ">=24"
+    },
+    "packageManager": "pnpm@12.21.0",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js"
+        },
+        "./webhook": {
+            "types": "./dist/webhook-verifier.d.ts",
+            "import": "./dist/webhook-verifier.js"
+        }
+    },
+    "files": [
+        "dist",
+        "docs/quickstart.ru.md",
+        "docs/integration-testing.md",
+        "README.md",
+        "CHANGELOG.md"
+    ],
+    "scripts": {
+        "build": "node --eval \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+        "build:examples": "tsc -p tsconfig.test.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "lint": "prettier --check src tests examples tools",
+        "test": "tsc -p tsconfig.test.json && node --test .test-build/tests/*.test.js",
+        "test:package": "node tools/test-package.mjs",
+        "test:integration": "tsc -p tsconfig.test.json && node --test .test-build/tests/integration/*.test.js",
+        "prepack": "pnpm run build"
+    },
+    "devDependencies": {
+        "@types/node": "24.19.4",
+        "prettier": "3.10.2",
+        "typescript": "7.0.2"
+    },
+    "prettier": {
+        "singleQuote": true,
+        "semi": false,
+        "tabWidth": 4,
+        "trailingComma": "all",
+        "printWidth": 108
+    }
+}

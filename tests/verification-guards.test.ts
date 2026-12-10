@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+    hasCardVerification,
+    hasIdentityRequirements,
+    hasIdentityVerification,
+    hasRequirements,
+    hasUploadIntent,
+} from '../src/api/verification/guards.js'
+
+const status = { key: 'pending', label: 'Pending', is_final_approved: false }
+
+/** A complete manual form has the nested fields required by the published schema. */
+function identityRequirements(): Record<string, unknown> {
+    return {
+        requirements: {
+            mode: 'manual',
+            current: status,
+            form: {
+                id: 1,
+                name: 'Synthetic identity form',
+                description: null,
+                purpose: 'identity_verification',
+                version: 1,
+                fields: [],
+                upload: {
+                    purpose: 'identity_verification',
+                    endpoint: '/api/v3/private/files/upload-intents',
+                    extensions: ['jpg'],
+                    max_bytes: 1024,
+                },
+            },
+            handoff_url: null,
+        },
+    }
+}
+
+/** A card record may have no public photo URL before review completes. */
+function cardVerification(): Record<string, unknown> {
+    return {
+        verification: {
+            id: 1,
+            card_mask: '**** 1111',
+            status,
+            file: { image: null, preview: null },
+            additional_files: [{ image: '/synthetic/card.jpg', preview: null, size: 16 }],
+        },
+    }
+}
+
+/** Intent file metadata is an object even while the upload is pending. */
+function uploadIntent(): Record<string, unknown> {
+    return {
+        upload_intent: {
+            id: 1,
+            uuid: 'b45c6ecb-c1b6-42b1-936f-3267e59c391d',
+            purpose: 'card_verification',
+            status: 'pending',
+            allowed_extensions: ['jpg'],
+            max_bytes: 1024,
+            file: { path: null, size: null },
+        },
+    }
+}
+
+test('manual identity form must retain its published fields and upload contract', () => {
+    const complete = identityRequirements()
+    assert.equal(hasIdentityRequirements(complete), true)
+
+    const missingFields = identityRequirements()
+    const requirements = missingFields.requirements as Record<string, unknown>
+    requirements.form = {}
+    assert.equal(hasIdentityRequirements(missingFields), false)
+
+    const missingUpload = identityRequirements()
+    const form = (missingUpload.requirements as Record<string, unknown>).form as Record<string, unknown>
+    delete form.upload
+    assert.equal(hasIdentityRequirements(missingUpload), false)
+
+    const malformedField = identityRequirements()
+    const fields = (malformedField.requirements as Record<string, unknown>).form as Record<string, unknown>
+    fields.fields = [{}]
+    assert.equal(hasIdentityRequirements(malformedField), false)
+})
+
+test('malformed identity mode is rejected without invoking value coercion', () => {
+    const malformed = identityRequirements()
+    const requirements = malformed.requirements as Record<string, unknown>
+    requirements.mode = { toString: null }
+    assert.equal(hasIdentityRequirements(malformed), false)
+})
+
+test('card image metadata and every additional image must match the published shape', () => {
+    const complete = cardVerification()
+    assert.equal(hasCardVerification(complete), true)
+
+    const missingImage = cardVerification()
+    const verification = missingImage.verification as Record<string, unknown>
+    verification.file = {}
+    assert.equal(hasCardVerification(missingImage), false)
+
+    const malformedAdditional = cardVerification()
+    const second = malformedAdditional.verification as Record<string, unknown>
+    second.additional_files = [null]
+    assert.equal(hasCardVerification(malformedAdditional), false)
+})
+
+test('identity records retain the required review and lifecycle fields', () => {
+    const verification = {
+        id: 1,
+        uuid: null,
+        purpose: 'identity_verification',
+        status,
+        review: { reason: null, comment: null, reviewed_at: null },
+        created_at: null,
+        updated_at: null,
+    }
+    assert.equal(hasIdentityVerification({ verification }), true)
+    const { review: _review, ...missingReview } = verification
+    assert.equal(hasIdentityVerification({ verification: missingReview }), false)
+    assert.equal(hasIdentityVerification({ verification: { ...verification, files: [10] } }), false)
+})
+
+test('optional card-photo policy fields are checked when the server includes them', () => {
+    const requirements = {
+        identity: { required: false, create_endpoint: '/identity', current: status },
+        card: {
+            required: true,
+            create_endpoint: '/cards',
+            current: status,
+            additional_photos: {
+                enabled: true,
+                max_count: 2,
+                max_file_size_mb: 5,
+                accepted_mime_types: ['image/jpeg'],
+            },
+        },
+    }
+    assert.equal(hasRequirements({ requirements }), true)
+    assert.equal(
+        hasRequirements({
+            requirements: {
+                ...requirements,
+                card: {
+                    ...requirements.card,
+                    additional_photos: {
+                        ...requirements.card.additional_photos,
+                        accepted_mime_types: [10],
+                    },
+                },
+            },
+        }),
+        false,
+    )
+})
+
+test('upload intent rejects an undocumented lifecycle state and malformed file size', () => {
+    const complete = uploadIntent()
+    assert.equal(hasUploadIntent(complete), true)
+
+    const badState = uploadIntent()
+    const intent = badState.upload_intent as Record<string, unknown>
+    intent.status = 'queued'
+    assert.equal(hasUploadIntent(badState), false)
+
+    const badSize = uploadIntent()
+    const metadata = (badSize.upload_intent as Record<string, unknown>).file as Record<string, unknown>
+    metadata.size = '1024'
+    assert.equal(hasUploadIntent(badSize), false)
+})
