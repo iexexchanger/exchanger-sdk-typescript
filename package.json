@@ -1,10 +1,19 @@
 {
     "name": "@iexexchanger/exchanger-sdk",
     "version": "0.1.0",
-    "private": true,
     "description": "TypeScript SDK for the iEXExchanger Public API v3 and webhook deliveries.",
-    "license": "UNLICENSED",
+    "license": "MIT",
     "type": "module",
+    "types": "./dist/index.d.ts",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/iexexchanger/exchanger-sdk-typescript.git"
+    },
+    "homepage": "https://github.com/iexexchanger/exchanger-sdk-typescript#readme",
+    "publishConfig": {
+        "access": "public",
+        "registry": "https://registry.npmjs.org/"
+    },
     "engines": {
         "node": ">=24"
     },
@@ -21,6 +30,7 @@
     },
     "files": [
         "dist",
+        "LICENSE",
         "docs/quickstart.ru.md",
         "docs/integration-testing.md",
         "README.md",

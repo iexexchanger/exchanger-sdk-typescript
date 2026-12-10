@@ -12,6 +12,7 @@ const requiredFiles = new Set([
     'package.json',
     'README.md',
     'CHANGELOG.md',
+    'LICENSE',
     'docs/quickstart.ru.md',
     'docs/integration-testing.md',
     'dist/index.js',
@@ -74,6 +75,7 @@ function checkArchive(archive) {
             relative === 'package.json' ||
                 relative === 'README.md' ||
                 relative === 'CHANGELOG.md' ||
+                relative === 'LICENSE' ||
                 relative === 'docs/quickstart.ru.md' ||
                 relative === 'docs/integration-testing.md' ||
                 relative.startsWith('dist/'),

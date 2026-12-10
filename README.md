@@ -6,18 +6,10 @@ The package uses ES modules and the standard library in Node.js 24 or later.
 
 ## Quick start
 
-Build the archive from this checkout with Node.js 24 and pnpm 12.21.0.
+Install the package in a Node.js 24 application.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm build
-pnpm pack
-```
-
-Install the resulting archive in a Node.js application.
-
-```sh
-pnpm add /path/to/iexexchanger-exchanger-sdk-0.1.0.tgz
+npm install @iexexchanger/exchanger-sdk
 ```
 
 ```ts
@@ -124,3 +116,7 @@ operator. Run it only against a sandbox with synthetic balances and orders.
 See [integration testing](docs/integration-testing.md) for setup and the exact
 command. Run `pnpm test:package` locally to inspect a freshly packed archive,
 install it in a separate temporary consumer, and check both package entry points.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

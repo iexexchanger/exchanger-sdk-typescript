@@ -12,7 +12,8 @@
 - Matched webhook endpoint and delivery types to the published optional fields while validating required delivery identifiers and diagnostics.
 - Narrowed public request options by operation, removed executor-only options from the package export, and enabled unused-symbol compiler checks.
 - Added isolated PostgreSQL integration-test instructions and a local package smoke test that installs the packed SDK as an external consumer.
-- Marked the package private to prevent accidental npm publication before its release policy is set.
+- Configured scoped public npm publishing, package metadata, and installation instructions.
+- Released the SDK under the MIT license with the license text included in the package archive.
 - Validated complete partner profile, statistics, referral, exchange, payout method, and payout response shapes before returning typed data; optional historical payout fields remain optional.
 - Validated all required order sections, payment timing, customer fields, verification requirements, and timeline states before returning typed orders.
 - Aligned account token fields with their optional OpenAPI contract and validated present security, scope, and timestamp data plus decimal profile and review amounts.

@@ -1,9 +1,8 @@
 # Быстрый старт
 
 SDK работает в серверных приложениях на Node.js 24 и использует ES-модули.
-Версия для разработки задана в `.nvmrc`. Из исходного проекта соберите архив
-командами `pnpm install --frozen-lockfile` и `pnpm pack`, затем установите его
-в приложение командой `pnpm add /path/to/iexexchanger-exchanger-sdk-0.1.0.tgz`.
+Установите пакет командой `npm install @iexexchanger/exchanger-sdk`.
+Версия Node.js для разработки из исходников задана в `.nvmrc`.
 
 ```ts
 import { Client } from '@iexexchanger/exchanger-sdk'
@@ -31,3 +30,5 @@ console.log(response.result.status, response.result.site_name)
 получения webhook подключите `verifyWebhook` из
 `@iexexchanger/exchanger-sdk/webhook` и передайте ему исходные HTTP-байты,
 заголовки и секрет конкретной подписки.
+
+SDK распространяется по лицензии MIT; полный текст находится в `LICENSE`.
