@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- For quotes and orders, select a route by `route_id` or supply both currency sides. Identify each side by its currency ID or code.
+- Build forms from each route field’s canonical key. The typed schema omits alternate input names that cannot be submitted.
+- Use the upload UUID for file status, commits and verification forms. Identity lookups require the public reference returned by the manual verification service.
+- Identity results expose the submission status and review. Lookups verify that the response belongs to the requested submission.
+- Typed orders and saved JSON use the same set of request fields. A valid retry sends the original bytes.
+- Use `order` to associate a card check with a checkout. Unexpected fields in verification requests and unsupported list filters fail before dispatch.
+- Explicit null values for the rate mode, handover and receive amount survive serialization. The courier address limit counts Unicode code points.
+
 ## v0.2.1 — 2026-12-31
 
 - File metadata now includes typed `original_name`, `mime` and `checksum` fields. You can still read a pending reservation after the installation disables its upload purpose.
@@ -11,19 +23,6 @@
 ## v0.2.0 — 2026-12-31
 
 The new `Exchanger` client groups all 79 Public API v3 operations into 14 typed resources. A Node.js service can share one client across requests while each call keeps its own locale, correlation ID and cancellation signal.
-
-### Breaking changes
-
-Use Node.js 24 or later with ES modules. Keep the token and signing secret in your server environment.
-
-Replace the `Client` import with `Exchanger` from `@iexexchanger/exchanger-sdk`. Move `bearerToken` to `credentials.token` and `hmacSecret` to `credentials.secret`.
-
-| Task | 0.1.x | 0.2.0 |
-| --- | --- | --- |
-| Constructor options | `{ origin, bearerToken, hmacSecret }` | `{ origin, credentials: { token, secret } }` |
-| Check credentials | `client.platform.privatePing()` | `client.system.authenticate()` |
-| Submit a saved order | `client.orders.create(body, key)` | `client.exchange.submit(body, key)` |
-| Read a result | `reply.result` | `reply.data` |
 
 ### Working with the API
 
@@ -42,22 +41,4 @@ Replace the `Client` import with `Exchanger` from `@iexexchanger/exchanger-sdk`.
 
 See the [integration guide](docs/workflows.md) for the full workflow. This package is available under the [MIT License](LICENSE).
 
-## 0.1.0
-
-- Added the Node.js 24 TypeScript client and seven service groups for API v3 operations.
-- Added HMAC v2 signing, canonical query serialization, bounded JSON and multipart transport, and exact order retry bodies.
-- Added a standalone verifier for signed webhook deliveries v2.
-- Added strict TypeScript build, declaration output, contract tests, and nine executable examples.
-- Waited for the complete multipart request body before reporting upload success; retained readable early API errors and cancellation behavior.
-- Rejected JSON number spellings that would round into a different integer, using one exact integer check for API responses and signed webhooks.
-- Rejected caller accessors, proxies, and coercion hooks before service input properties are read or copied.
-- Matched webhook endpoint and delivery types to the published optional fields while validating required delivery identifiers and diagnostics.
-- Narrowed public request options by operation, removed executor-only options from the package export, and enabled unused-symbol compiler checks.
-- Added isolated PostgreSQL integration-test instructions and a local package smoke test that installs the packed SDK as an external consumer.
-- Configured scoped public npm publishing, package metadata, and installation instructions.
-- Released the SDK under the MIT license with the license text included in the package archive.
-- Validated complete partner profile, statistics, referral, exchange, payout method, and payout response shapes before returning typed data; optional historical payout fields remain optional.
-- Validated all required order sections, payment timing, customer fields, verification requirements, and timeline states before returning typed orders.
-- Aligned account token fields with their optional OpenAPI contract and validated present security, scope, and timestamp data plus decimal profile and review amounts.
-- Validated route fee descriptions, operation contracts, and verification requirements before returning typed exchange and preflight results.
-- Validated manual verification forms, card images, upload lifecycle data, identity review fields, and timestamps before returning typed verification results.
+[Earlier releases](https://github.com/iexexchanger/exchanger-sdk-typescript/releases)

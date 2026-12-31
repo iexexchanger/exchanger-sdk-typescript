@@ -36,13 +36,26 @@ export interface PageOptions extends CallOptions {
 }
 
 /**
+ * Shared timestamp filters for chronological resources. Catalog listings
+ * declare their own filters without these account-specific date fields.
+ */
+export const dateFilters = ['created_from', 'created_to'] as const satisfies readonly (keyof DateFilter)[]
+
+const pageFields = new Set(['page', 'cursor', 'pagination', 'sort', 'per_page', 'filter'])
+
+/**
  * Screens nested filters before reading the requested position.
  * Cursor lists support only a stable identifier ordering.
  */
-export function pageQuery<F>(query: ListQuery<F>, allowStatusList = false): Record<string, unknown> {
+export function pageQuery<F>(
+    query: ListQuery<F>,
+    filters: readonly (keyof F & string)[],
+    allowStatusList = false,
+): Record<string, unknown> {
     canonicalQuery(query)
     if (
         !record(query) ||
+        Object.keys(query).some((key) => !pageFields.has(key)) ||
         (query.page !== undefined && !positive(query.page)) ||
         (query.per_page !== undefined && (!positive(query.per_page) || query.per_page > 100)) ||
         (query.pagination !== undefined && query.pagination !== 'page' && query.pagination !== 'cursor') ||
@@ -55,6 +68,9 @@ export function pageQuery<F>(query: ListQuery<F>, allowStatusList = false): Reco
         // Nulls, empty containers and blank strings can silently turn a filtered
         // lookup into a broader request. Only order history accepts status lists.
         for (const [name, value] of Object.entries(query.filter)) {
+            if (!filters.some((field) => field === name)) {
+                throw new InputError('Unsupported filter for this resource.')
+            }
             if (allowStatusList && name === 'status' && Array.isArray(value)) {
                 continue
             }

@@ -8,7 +8,18 @@ import {
     type CallOptions,
     type WriteOptions,
 } from '../internal/resource.js'
-import { shape, record, positive, nonblank, list, oneOf, where, dictionary } from '../internal/guards.js'
+import {
+    requestShape,
+    record,
+    positive,
+    nonblank,
+    list,
+    oneOf,
+    where,
+    dictionary,
+    uuid,
+    either,
+} from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
 import * as model from '../models/verification.js'
 import { Upload, type Reply } from '../protocol.js'
@@ -31,7 +42,8 @@ export type VerificationQuery = {
 
 /**
  * Answers and committed upload intents keyed by the identity form's field names.
- * Keep each group of file identifiers under the key published by the current form.
+ * Use up to thirty published document fields and ten uploads per field.
+ * Each upload UUID may occur only once across the entire submission.
  */
 export interface IdentityInput {
     readonly fields: FieldValues
@@ -40,7 +52,9 @@ export interface IdentityInput {
 
 /**
  * A card photo and optional supporting images. Use committed intent IDs only.
- * Additional photos must be distinct and allowed by the returned card policy.
+ * Use the order reference when submitting for a checkout. Include at most
+ * five additional photos, all distinct from each other and the primary photo.
+ * The returned card policy can impose a smaller limit.
  */
 export interface CardInput {
     readonly card_number: string
@@ -49,7 +63,6 @@ export interface CardInput {
     readonly name?: string
     readonly currency_id?: number
     readonly order?: Reference
-    readonly order_id?: Reference
 }
 
 /**
@@ -78,22 +91,36 @@ export interface IntentInput {
  */
 export type FieldGroup = 'in' | 'out' | 'direction' | 'user'
 
+/**
+ * Each upload can supply only one document in a submission. Compare UUIDs
+ * without case distinctions while preserving the submitted spelling on HTTP.
+ */
+function distinctUploads(values: readonly string[]): boolean {
+    return new Set(values.map((value) => value.toLowerCase())).size === values.length
+}
+
+const documents = where(list(uuid), (items) => items.length <= 10)
+const documentGroups = where(dictionary(documents), (fields) => {
+    const groups = Object.values(fields)
+    return groups.length <= 30 && distinctUploads(groups.flat())
+})
 const identityGuard = where(
-    shape({ fields: record }, { file_intents_by_field: dictionary(list(nonblank)) }),
-    (value) =>
-        Object.keys(value).every((key) => key === 'fields' || key === 'file_intents_by_field') &&
-        Object.keys(value.fields).length <= 80,
+    requestShape({ fields: record }, { file_intents_by_field: documentGroups }),
+    (value) => Object.keys(value.fields).length <= 80,
 )
-const cardGuard = shape(
-    { card_number: nonblank, file_intent: nonblank },
-    {
-        name: nonblank,
-        currency_id: positive,
-        additional_file_intents: where(
-            list(nonblank),
-            (items) => items.length <= 5 && new Set(items).size === items.length,
-        ),
-    },
+const orderReference = either(nonblank, positive)
+const cardGuard = where(
+    requestShape(
+        { card_number: nonblank, file_intent: uuid },
+        {
+            order: orderReference,
+            name: nonblank,
+            currency_id: positive,
+            additional_file_intents: where(list(uuid), (items) => items.length <= 5),
+        },
+    ),
+    ({ file_intent, additional_file_intents = [] }) =>
+        distinctUploads([file_intent, ...additional_file_intents]),
 )
 
 /**
@@ -105,7 +132,6 @@ function cardBody(input: CardInput): CardInput {
     return {
         ...input,
         ...(input.order === undefined ? {} : { order: reference(input.order) }),
-        ...(input.order_id === undefined ? {} : { order_id: reference(input.order_id) }),
     }
 }
 
@@ -162,7 +188,7 @@ export class Verification extends Resource {
         checked(
             input,
             where(
-                shape({}, { identity: identityGuard, card: cardGuard }),
+                requestShape({}, { identity: identityGuard, card: cardGuard }),
                 (value) => !!value.identity || !!value.card,
             ),
             'Supply identity or card evidence.',
@@ -194,9 +220,14 @@ export class Verification extends Resource {
     ): Promise<Reply<{ requirements: model.VerificationRequirements }>> {
         checked(
             query,
-            shape(
+            requestShape(
                 {},
-                { route_id: positive, income_payment_system: positive, outcome_payment_system: positive },
+                {
+                    order: orderReference,
+                    route_id: positive,
+                    income_payment_system: positive,
+                    outcome_payment_system: positive,
+                },
             ),
             'Invalid verification query.',
         )
@@ -262,7 +293,7 @@ export class Verification extends Resource {
     /**
      * Retrieves the status and review details of an identity verification owned by the client.
      *
-     * Keep the exact UUID from the submission response. Review comments or file references can
+     * Keep the exact public identifier from the submission response. Review comments can
      * contain personal information. Use the action endpoint to determine whether a rejection
      * permits another submission.
      *
@@ -272,11 +303,18 @@ export class Verification extends Resource {
      * @throws ApiError - The supplied reference must belong to an accessible identity submission.
      * @see `client.verification.identityActions`
      */
-    identity(
-        verification: Reference,
+    async identity(
+        verification: string,
         options?: CallOptions,
     ): Promise<Reply<{ verification: model.IdentityVerification }>> {
-        return this.call(operations.verificationIdentity, model.hasIdentityVerification, options, {
+        if (!model.identityReference(verification)) {
+            throw new InputError('Provide the public identity verification reference.')
+        }
+        const result = where(
+            model.hasIdentityVerification,
+            (data) => data.verification.uuid === verification,
+        )
+        return this.call(operations.verificationIdentity, result, options, {
             path: { verification },
         })
     }
@@ -294,11 +332,18 @@ export class Verification extends Resource {
      * @throws ApiError - Action discovery can fail if the identity record is no longer accessible.
      * @see `client.verification.identity`
      */
-    identityActions(
-        verification: Reference,
+    async identityActions(
+        verification: string,
         options?: CallOptions,
     ): Promise<Reply<{ actions: model.VerificationActions }>> {
-        return this.call(operations.verificationIdentityActions, model.hasActions, options, {
+        if (!model.identityReference(verification)) {
+            throw new InputError('Provide the public identity verification reference.')
+        }
+        const result = where(
+            model.hasActions,
+            (data) => data.actions.status.verification_uuid === verification,
+        )
+        return this.call(operations.verificationIdentityActions, result, options, {
             path: { verification },
         })
     }
@@ -374,20 +419,6 @@ export class Verification extends Resource {
 }
 
 /**
- * Match the reservation returned by the server to the requested upload.
- * Decimal IDs accept leading zeros. UUIDs are case-insensitive. Comparing
- * decimal text avoids rounding identifiers during numeric conversion.
- */
-function matchesIntent(reference: Reference, intent: model.UploadIntent): boolean {
-    if (typeof reference === 'number') {
-        return intent.id === reference
-    }
-    return /^\d+$/u.test(reference)
-        ? reference.replace(/^0+/u, '') === String(intent.id)
-        : reference.toLowerCase() === intent.uuid.toLowerCase()
-}
-
-/**
  * `client.files` handles temporary verification uploads and exchange form files. Verification
  * submissions use committed intent UUIDs. Exchange field answers carry expiring tokens scoped
  * to one field.
@@ -416,7 +447,7 @@ export class Files extends Resource {
     ): Promise<Reply<{ upload_intent: model.UploadIntent }>> {
         const body = checked(
             input,
-            shape(
+            requestShape(
                 { purpose: oneOf('identity_verification', 'card_verification') },
                 {
                     resource_type: nonblank,
@@ -437,21 +468,28 @@ export class Files extends Resource {
     }
 
     /**
-     * Inspects a temporary upload by its UUID or numeric ID.
+     * Inspects a temporary upload by the UUID returned when reserving it.
      *
      * Check the reported status, file metadata and commit or consumption timestamps before
      * retrying a transfer. If the intent has expired or been consumed, request an appropriate
      * new slot for new evidence.
      *
-     * @param intent - UUID or decimal ID string returned when the upload was reserved.
+     * @param intent - UUID returned when the upload was reserved.
      * @param options - Abort signal, locale and correlation ID for this request.
      * @returns The slot lifecycle and available file metadata in `data.upload_intent`.
      * @throws ApiError - Only an accessible upload intent can be inspected.
      * @see `client.files.begin`
      */
-    status(intent: string, options?: CallOptions): Promise<Reply<{ upload_intent: model.UploadIntent }>> {
-        const result = where(model.hasUploadIntent, ({ upload_intent }) =>
-            matchesIntent(intent, upload_intent),
+    async status(
+        intent: string,
+        options?: CallOptions,
+    ): Promise<Reply<{ upload_intent: model.UploadIntent }>> {
+        if (!uuid(intent)) {
+            throw new InputError('Provide the upload intent UUID.')
+        }
+        const result = where(
+            model.hasUploadIntent,
+            ({ upload_intent }) => intent.toLowerCase() === upload_intent.uuid.toLowerCase(),
         )
         return this.call(operations.filesStatus, result, options, { path: { intent } })
     }
@@ -464,7 +502,7 @@ export class Files extends Resource {
      * intent after a timeout before attempting another upload. A recovered commit
      * may already be consumed, in which case the document cannot be reused.
      *
-     * @param intent - UUID or decimal ID string of the unconsumed upload slot.
+     * @param intent - UUID of the unconsumed upload slot.
      * @param file - Original document or photo bytes with the intended filename and media type.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The uploaded intent in `data.upload_intent`, retaining the UUID needed for submission.
@@ -472,17 +510,20 @@ export class Files extends Resource {
      * @throws TransportError - Check the intent state before repeating a transfer.
      * @see `client.files.status`
      */
-    commit(
+    async commit(
         intent: string,
         file: Upload,
         options?: WriteOptions,
     ): Promise<Reply<{ upload_intent: model.UploadIntent }>> {
+        if (!uuid(intent)) {
+            throw new InputError('Provide the upload intent UUID.')
+        }
         // Retain only the original byte count for this attempt's response check.
         const size = file instanceof Upload ? file.size : undefined
         const result = where(model.hasUploadIntent, ({ upload_intent }) => {
             const { status, file: metadata } = upload_intent
             return (
-                matchesIntent(intent, upload_intent) &&
+                intent.toLowerCase() === upload_intent.uuid.toLowerCase() &&
                 (status === 'committed' || status === 'consumed') &&
                 (metadata.size == null || metadata.size === size)
             )

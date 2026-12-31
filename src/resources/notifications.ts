@@ -1,8 +1,15 @@
 import { verifyWebhook } from '../webhook-verifier.js'
 import { Resource, checked, type CallOptions, type WriteOptions } from '../internal/resource.js'
-import { shape, nonblank, list, oneOf, record, where } from '../internal/guards.js'
+import { requestShape, nonblank, list, oneOf, record, where } from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
-import { pageQuery, pages, type DateFilter, type ListQuery, type PageOptions } from '../internal/pages.js'
+import {
+    pageQuery,
+    pages,
+    dateFilters,
+    type DateFilter,
+    type ListQuery,
+    type PageOptions,
+} from '../internal/pages.js'
 import * as model from '../models/notifications.js'
 import type { Reply } from '../protocol.js'
 
@@ -68,12 +75,12 @@ const destination = {
     events: where(list(nonblank), (values) => values.length > 0),
 }
 const protocol = { payload_version: oneOf('v2') }
-const subscriptionInput = shape(destination, protocol)
+const subscriptionInput = requestShape(destination, protocol)
 const update = where(
-    shape({}, { ...destination, ...protocol, status: oneOf('active', 'paused', 'disabled') }),
+    requestShape({}, { ...destination, ...protocol, status: oneOf('active', 'paused', 'disabled') }),
     (value) => Object.keys(value).length > 0,
 )
-const testInput = shape({}, { endpoint_id: nonblank, event_type: nonblank, payload: record })
+const testInput = requestShape({}, { endpoint_id: nonblank, event_type: nonblank, payload: record })
 
 /**
  * `client.subscriptions` configures webhook destinations, event selections and signing
@@ -273,7 +280,16 @@ export class Notifications extends Resource {
         query: ListQuery<EventFilter> = {},
         options?: CallOptions,
     ): Promise<Reply<{ events: readonly model.NotificationEvent[] }>> {
-        return this.call(operations.notificationsEvents, model.events, options, { query: pageQuery(query) })
+        return this.call(operations.notificationsEvents, model.events, options, {
+            query: pageQuery(query, [
+                ...dateFilters,
+                'status',
+                'event_type',
+                'resource_type',
+                'resource_id',
+                'correlation_id',
+            ]),
+        })
     }
 
     /**
@@ -330,7 +346,14 @@ export class Notifications extends Resource {
         options?: CallOptions,
     ): Promise<Reply<{ deliveries: readonly model.Delivery[] }>> {
         return this.call(operations.notificationsDeliveries, model.deliveries, options, {
-            query: pageQuery(query),
+            query: pageQuery(query, [
+                ...dateFilters,
+                'status',
+                'endpoint_id',
+                'event_id',
+                'event_type',
+                'correlation_id',
+            ]),
         })
     }
 

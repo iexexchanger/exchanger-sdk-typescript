@@ -6,7 +6,8 @@ import { listen, meta, token, secret } from './support/http.js'
 const key = 'operation-test-01'
 const order = { route_id: 7, amount: '10.00' }
 const payout = { currency_id: 4, wallet: 'synthetic-wallet', amount: '12.340' }
-const card = { card_number: 'masked', file_intent: 'file-1', order: 15 }
+const fileIntent = '70df4c90-2e0c-4f51-bf22-675fb00c6210'
+const card = { card_number: 'masked', file_intent: fileIntent, order: 15 }
 
 /**
  * A real API error marks dispatch. Tests expecting a local validation failure
@@ -119,14 +120,11 @@ test('nested proxies, custom coercion and serializers never run during normaliza
 test('numeric verification references become exact wire strings and filters stay canonical', async (t) => {
     const { client, requests } = await fixture(t)
     await assert.rejects(client.verification.requirements({ route_id: 7, order: 15 }), ApiError)
-    await assert.rejects(client.verification.submitCard({ ...card, order_id: 16 }), ApiError)
+    await assert.rejects(client.verification.submitCard(card), ApiError)
     await assert.rejects(client.verification.submit('id', { card }), ApiError)
     assert.equal(requests[0]?.url, '/api/v3/private/verifications/requirements?order=15&route_id=7')
-    assert.equal(
-        requests[1]?.body,
-        '{"card_number":"masked","file_intent":"file-1","order":"15","order_id":"16"}',
-    )
-    assert.equal(requests[2]?.body, '{"card":{"card_number":"masked","file_intent":"file-1","order":"15"}}')
+    assert.equal(requests[1]?.body, JSON.stringify({ ...card, order: '15' }))
+    assert.equal(requests[2]?.body, JSON.stringify({ card: { ...card, order: '15' } }))
 })
 
 test('unsupported or ambiguous structured selectors and decimal amounts never reach HTTP', async (t) => {
@@ -143,7 +141,7 @@ test('unsupported or ambiguous structured selectors and decimal amounts never re
     for (const selector of [
         missing,
         { route_id: 0 },
-        { direction_id: Number.MAX_SAFE_INTEGER + 1 },
+        { route_id: Number.MAX_SAFE_INTEGER + 1 },
         { from_currency_id: 7, to: ' ' },
         { from_currency_id: -4, to: 'XTS' },
         { route_id: 7, direction_id: 8 },
@@ -158,7 +156,7 @@ test('unsupported or ambiguous structured selectors and decimal amounts never re
     const lookup = { route_id: 7, from_code: 'USD', outcome_payment_system: 8 }
     await assert.rejects(client.catalog.resolve(lookup), InputError)
     assert.equal(requests.length, 0)
-    const input = { from_code: '007', outcome_payment_system: 8, amount: '10.00' }
+    const input = { from: '007', to_currency_id: 8, amount: '10.00' }
     await assert.rejects(client.exchange.quote(input), ApiError)
     assert.equal(requests[0]?.body, JSON.stringify(input))
 })
@@ -197,7 +195,7 @@ test('durable operations require caller-supplied keys of 8 through 191 ASCII cha
     }
 })
 
-test('structured requests reject ignored fields and obsolete aliases before encoding', async (t) => {
+test('structured and saved requests reject unknown fields and obsolete aliases before dispatch', async (t) => {
     const { client, requests } = await fixture(t)
     for (const extra of [
         { checkbox_fees: {} },
@@ -208,9 +206,11 @@ test('structured requests reject ignored fields and obsolete aliases before enco
         { receive_amount: '1' },
         { selector_fees: [] },
         { selected_fee_type: 'tier' },
+        { extension: { optional: '007' } },
     ]) {
         const input = { ...order, ...extra }
         await assert.rejects(client.exchange.submit(input, key), InputError)
+        await assert.rejects(client.exchange.submit(JSON.stringify(input), key), InputError)
     }
     const identity = { fields: {}, full_name: 'ignored' }
     await assert.rejects(client.verification.submitIdentity(identity), InputError)
@@ -301,7 +301,7 @@ test('saved payout requests reject ambiguous amounts before they can request the
     assert.equal(serializePayout(unicode), JSON.stringify(unicode))
 })
 
-test('saved order requests check known monetary and route fields without rewriting extensions', async (t) => {
+test('saved order requests preserve current selectors, numeric rate modes and open form fields', async (t) => {
     const { client, requests } = await fixture(t)
     for (const fields of [
         { amount: 10 },
@@ -325,9 +325,14 @@ test('saved order requests check known monetary and route fields without rewriti
     await assert.rejects(client.exchange.submit('{"route_id":7}', key), InputError)
     await assert.rejects(client.exchange.submit('{"amount":"10"}', key), InputError)
     assert.equal(requests.length, 0)
-    const saved = ' { "route_id": 7, "amount": "10.00", "extension": {"optional":"007"} }\n'
-    await assert.rejects(client.exchange.submit(saved, key), ApiError)
-    assert.equal(requests[0]?.body, saved)
+    for (const saved of [
+        ' { "route_id": 7, "amount": "10.00", "fields_in": {"email":"007"}, "type_rate":0 }\n',
+        '{"from_currency_id":7,"to":"USD","amount":"10.00","type_rate":1}',
+        '{"from":"007","to_currency_id":8,"amount":"10.00","type_rate":"fixed"}',
+    ]) {
+        await assert.rejects(client.exchange.submit(saved, key), ApiError)
+        assert.equal(requests.at(-1)?.body, saved)
+    }
 })
 
 test('order history refuses filters that silently disappear or combine incompatible status selectors', async (t) => {
@@ -444,4 +449,259 @@ test('normalization never executes symbol accessors during spreads or list valid
     await assert.rejects(client.history.pages({}, controls).next(), InputError)
     assert.equal(calls, 0)
     assert.equal(requests.length, 0)
+})
+
+test('upload slots require UUIDs while identity checks use opaque public references', async (t) => {
+    const { client, requests } = await fixture(t)
+    const photo = new Upload('photo.jpg', Uint8Array.of(1), 'image/jpeg')
+    for (const id of ['007', 7, ' 007 ', '']) {
+        await assert.rejects(
+            async () => Reflect.apply(client.verification.identity, client.verification, [id]),
+            InputError,
+        )
+        await assert.rejects(
+            async () => Reflect.apply(client.verification.identityActions, client.verification, [id]),
+            InputError,
+        )
+    }
+    for (const id of ['007', 7, 'synthetic-file', fileIntent + ' ']) {
+        await assert.rejects(async () => Reflect.apply(client.files.status, client.files, [id]), InputError)
+        await assert.rejects(
+            async () => Reflect.apply(client.files.commit, client.files, [id, photo]),
+            InputError,
+        )
+    }
+    assert.equal(requests.length, 0)
+    await assert.rejects(client.verification.identity('A1b2'.repeat(10)), ApiError)
+    await assert.rejects(client.verification.identityActions('opaque-public-id'), ApiError)
+    await assert.rejects(client.verification.card('12345'), ApiError)
+    await assert.rejects(client.verification.cardActions(12345), ApiError)
+})
+
+test('all verification paths require UUIDs for primary, additional and grouped file references', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { verification } = client
+    for (const value of ['101', 'synthetic', fileIntent.slice(1), fileIntent + ' ']) {
+        const identity = { fields: {}, file_intents_by_field: { document: [value] } }
+        await assert.rejects(verification.submitIdentity(identity), InputError)
+        await assert.rejects(verification.submit('order', { identity }), InputError)
+        for (const invalid of [
+            { ...card, file_intent: value },
+            { ...card, additional_file_intents: [value] },
+        ]) {
+            await assert.rejects(verification.submitCard(invalid), InputError)
+            await assert.rejects(verification.submit('order', { card: invalid }), InputError)
+        }
+    }
+    assert.equal(requests.length, 0)
+    const identity = {
+        fields: { full_name: 'Synthetic' },
+        file_intents_by_field: { document: [fileIntent] },
+    }
+    await assert.rejects(verification.submitIdentity(identity), ApiError)
+    assert.equal(requests[0]?.body, JSON.stringify(identity))
+    const evidence = { ...card, additional_file_intents: ['a7b3bee9-8a12-4c04-a41a-d021e71acdd9'] }
+    await assert.rejects(verification.submitCard(evidence), ApiError)
+})
+
+test('verification submissions and upload allocations reject undeclared fields at every fixed level', async (t) => {
+    const { client, requests } = await fixture(t)
+    const identity = { fields: { full_name: 'Synthetic' } }
+    const invalid = { ...identity, file_intents: [fileIntent] }
+    const wrongCard = { ...card, files: [fileIntent] }
+    const combined = { identity, card, full_name: 'ignored' }
+    const query = { order: 'id', direction_id: 7 }
+    const slot = { purpose: 'identity_verification' as const, filename: 'ignored' }
+    await assert.rejects(client.verification.submit('order', combined), InputError)
+    await assert.rejects(client.verification.submit('order', { identity: invalid }), InputError)
+    await assert.rejects(client.verification.submit('order', { card: wrongCard }), InputError)
+    await assert.rejects(client.verification.submitIdentity(invalid), InputError)
+    await assert.rejects(client.verification.submitCard(wrongCard), InputError)
+    await assert.rejects(client.verification.requirements(query), InputError)
+    await assert.rejects(client.files.begin(slot), InputError)
+    assert.equal(requests.length, 0)
+})
+
+test('closed request objects reject unknown keys while event payloads retain custom data', async (t) => {
+    const { client, requests } = await fixture(t)
+    const review = { name: 'Test', text: 'Review', tracking_id: 'id', email: 'ignored' }
+    const position = { limit: 1, page: 2 }
+    const destination = { name: 'Test', url: 'https://example.test/hook', events: ['api.test'] }
+    const extra = { ...destination, signature_version: 'v1' }
+    const event = { event_type: 'api.test', sample: 'ignored' }
+    await assert.rejects(client.account.review(review), InputError)
+    await assert.rejects(client.payments.receipts('id', position), InputError)
+    await assert.rejects(client.subscriptions.subscribe(extra), InputError)
+    await assert.rejects(client.subscriptions.update('id', extra), InputError)
+    await assert.rejects(client.subscriptions.test(event), InputError)
+    assert.equal(requests.length, 0)
+    const sample = { payload: { custom: { sample: '007' } } }
+    await assert.rejects(client.subscriptions.test(sample), ApiError)
+    assert.equal(requests[0]?.body, JSON.stringify(sample))
+})
+
+test('webhook creation and updates require an HTTPS destination', async (t) => {
+    const { client, requests } = await fixture(t)
+    const input = { name: 'Test', url: 'http://example.test/hook', events: ['api.test'] }
+    await assert.rejects(client.subscriptions.subscribe(input), InputError)
+    await assert.rejects(client.subscriptions.update('id', { url: input.url }), InputError)
+    assert.equal(requests.length, 0)
+})
+
+test('list methods reject unsupported controls and filters from another resource', async (t) => {
+    const { client, requests } = await fixture(t)
+    const query = { per_page: 1, offset: 1 }
+    const wrong = { filter: { id: 3, recipient: 'ignored' } }
+    const event = { filter: { status: 'failed' as const, owner: 'ignored' } }
+    const review = { filter: { rating: 5, client_id: 7 } }
+    await assert.rejects(client.history.list(query), InputError)
+    await assert.rejects(client.history.list(wrong), InputError)
+    await assert.rejects(client.catalog.paymentSystems(wrong), InputError)
+    await assert.rejects(client.catalog.routes(wrong), InputError)
+    await assert.rejects(client.partners.referrals(wrong), InputError)
+    await assert.rejects(client.partners.exchanges(wrong), InputError)
+    await assert.rejects(client.payouts.list(wrong), InputError)
+    await assert.rejects(client.account.reviews(review), InputError)
+    await assert.rejects(client.notifications.events(event), InputError)
+    await assert.rejects(client.notifications.deliveries(event), InputError)
+    assert.equal(requests.length, 0)
+})
+
+test('catalog lookups, pricing and saved orders reject route aliases', async (t) => {
+    const { client, requests } = await fixture(t)
+    for (const selector of [
+        { direction_id: 7 },
+        { from_code: 'USD', to_code: 'EUR' },
+        { income_payment_system: 12, outcome_payment_system: 13 },
+        { from: 'USD', outcome_payment_system: 13 },
+        { income_payment_system: 12, to_currency_id: 13 },
+    ]) {
+        const input = { ...selector, amount: '1' }
+        await assert.rejects(client.exchange.submit(JSON.stringify(input), key), InputError)
+        await assert.rejects(
+            async () => Reflect.apply(client.catalog.resolve, client.catalog, [selector]),
+            InputError,
+        )
+        for (const method of ['quote', 'preflight', 'simulate'] as const) {
+            await assert.rejects(
+                async () => Reflect.apply(client.exchange[method], client.exchange, [input]),
+                InputError,
+            )
+        }
+        await assert.rejects(
+            async () => Reflect.apply(client.exchange.submit, client.exchange, [input, key]),
+            InputError,
+        )
+    }
+    assert.equal(requests.length, 0)
+})
+
+test('pricing rejects unexpected fee and transfer keys without filtering dynamic fields', async (t) => {
+    const { client, requests } = await fixture(t)
+    for (const extra of [
+        { selected_fees: [{ id: 1, selected_fee_type: 'extra' }] },
+        { extra_out: { enabled: false as const, targets: [] } },
+        { extra_out: { fields: [{ label: 'one', amount: '1', wallet: 'extra' }] } },
+    ]) {
+        const input = { ...order, ...extra }
+        await assert.rejects(client.exchange.submit(input, key), InputError)
+        await assert.rejects(client.exchange.submit(JSON.stringify(input), key), InputError)
+    }
+    assert.equal(requests.length, 0)
+})
+
+test('card submission uses only order and checks all photo UUIDs together regardless of case', async (t) => {
+    const { client, requests } = await fixture(t)
+    const photos = Array.from({ length: 6 }, (_, index) => fileIntent.slice(0, -1) + (index + 1))
+    const second = 'b098e693-c442-417f-b550-1be1b9378872'
+    for (const extra of [
+        { order_id: 15 },
+        { additional_file_intents: [fileIntent.toUpperCase()] },
+        { additional_file_intents: [second, second.toUpperCase()] },
+        { additional_file_intents: photos },
+    ]) {
+        const input = { ...card, ...extra }
+        await assert.rejects(client.verification.submitCard(input), InputError)
+        await assert.rejects(client.verification.submit('order', { card: input }), InputError)
+    }
+    assert.equal(requests.length, 0)
+    await assert.rejects(
+        client.verification.submitCard({ ...card, additional_file_intents: photos.slice(0, 5) }),
+        ApiError,
+    )
+})
+
+test('each identity field accepts at most ten distinct upload UUIDs', async (t) => {
+    const { client, requests } = await fixture(t)
+    const documents = Array.from({ length: 11 }, (_, index) => fileIntent.slice(0, -1) + index.toString(16))
+    for (const group of [documents, [fileIntent, fileIntent.toUpperCase()]]) {
+        const identity = { fields: {}, file_intents_by_field: { document: group } }
+        await assert.rejects(client.verification.submitIdentity(identity), InputError)
+        await assert.rejects(client.verification.submit('order', { identity }), InputError)
+    }
+    assert.equal(requests.length, 0)
+    await assert.rejects(
+        client.verification.submitIdentity({
+            fields: {},
+            file_intents_by_field: { document: documents.slice(0, 10) },
+        }),
+        ApiError,
+    )
+})
+
+test('identity submissions use at most thirty document fields without reusing an upload', async (t) => {
+    const { client, requests } = await fixture(t)
+    const fields = Array.from(
+        { length: 31 },
+        (_, index) =>
+            ['proof_' + index, [fileIntent.slice(0, -2) + index.toString(16).padStart(2, '0')]] as const,
+    )
+    for (const groups of [
+        Object.fromEntries(fields),
+        { front: [fileIntent], back: [fileIntent.toUpperCase()] },
+    ]) {
+        const identity = { fields: {}, file_intents_by_field: groups }
+        await assert.rejects(client.verification.submitIdentity(identity), InputError)
+        await assert.rejects(client.verification.submit('order', { identity }), InputError)
+    }
+    assert.equal(requests.length, 0)
+    const accepted = { fields: {}, file_intents_by_field: Object.fromEntries(fields.slice(0, 30)) }
+    await assert.rejects(client.verification.submitIdentity(accepted), ApiError)
+})
+
+test('an explicit null rate selector reaches pricing and replay without changing the saved bytes', async (t) => {
+    const { client, requests } = await fixture(t)
+    const saved = ' { "route_id": 7, "type_rate" : null, "amount":"10.00" }\n'
+    await assert.rejects(client.exchange.submit(saved, key), ApiError)
+    assert.equal(requests[0]?.body, saved)
+    const input = { ...order, type_rate: null }
+    assert.equal(serializeOrder(input), JSON.stringify(input))
+    await assert.rejects(client.exchange.quote(input), ApiError)
+    assert.equal(requests[1]?.body, JSON.stringify(input))
+})
+
+test('courier addresses are bounded by Unicode code points in typed and saved orders', async (t) => {
+    const { client, requests } = await fixture(t)
+    const address = '🏠'.repeat(1000)
+    const handover = { method: 'courier' as const, address }
+    const input = { ...order, handover }
+    const saved = JSON.stringify(input)
+    assert.equal(serializeOrder(input), saved)
+    await assert.rejects(client.exchange.submit(saved, key), ApiError)
+    assert.equal(requests[0]?.body, saved)
+    const oversized = { ...order, handover: { ...handover, address: address + 'a' } }
+    assert.throws(() => serializeOrder(oversized), InputError)
+    await assert.rejects(client.exchange.submit(JSON.stringify(oversized), key), InputError)
+    assert.equal(requests.length, 1)
+})
+
+test('explicit null handover and outcome amount remain part of the exact order document', async (t) => {
+    const { client, requests } = await fixture(t)
+    const saved = ' { "route_id": 7, "handover": null, "outcome_amount": null, "amount": "10.00" }\n'
+    await assert.rejects(client.exchange.submit(saved, key), ApiError)
+    assert.equal(requests[0]?.body, saved)
+    const input = { ...order, handover: null, outcome_amount: null }
+    assert.equal(serializeOrder(input), JSON.stringify(input))
+    await assert.rejects(client.exchange.preflight(input), ApiError)
+    assert.equal(requests[1]?.body, JSON.stringify(input))
 })

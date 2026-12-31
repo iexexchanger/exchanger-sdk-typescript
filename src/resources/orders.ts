@@ -7,9 +7,16 @@ import {
     type WriteOptions,
     type Reference,
 } from '../internal/resource.js'
-import { list, nonblank, oneOf, positive, shape, where } from '../internal/guards.js'
+import { list, nonblank, oneOf, positive, requestShape, where } from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
-import { pages, pageQuery, type DateFilter, type ListQuery, type PageOptions } from '../internal/pages.js'
+import {
+    pages,
+    pageQuery,
+    dateFilters,
+    type DateFilter,
+    type ListQuery,
+    type PageOptions,
+} from '../internal/pages.js'
 import * as model from '../models/orders.js'
 import type { Reply, Upload } from '../protocol.js'
 
@@ -155,7 +162,7 @@ export class Orders extends Resource {
     ): Promise<Reply<{ order: model.Order }>> {
         const body = checked(
             input,
-            where(shape({ type: oneOf('paid', 'unpaid') }), (value) => Object.keys(value).length === 1),
+            requestShape({ type: oneOf('paid', 'unpaid') }),
             'Invalid order confirmation.',
         )
         return this.write(operations.ordersConfirm, model.orderResult, options, { path: { order }, body })
@@ -254,7 +261,24 @@ export class History extends Resource {
         query: ListQuery<OrderFilter> = {},
         options?: CallOptions,
     ): Promise<Reply<readonly model.Order[]>> {
-        const parameters = pageQuery(query, true)
+        const parameters = pageQuery(
+            query,
+            [
+                ...dateFilters,
+                'id',
+                'public_id',
+                'tracking_id',
+                'email',
+                'from_requisite',
+                'to_requisite',
+                'currency',
+                'amount_min',
+                'amount_max',
+                'status',
+                'status_id',
+            ],
+            true,
+        )
         const { status, status_id } = query.filter ?? {}
         if (
             (status_id !== undefined && (!positive(status_id) || status !== undefined)) ||
@@ -399,7 +423,7 @@ export class Payments extends Resource {
     ): Promise<Reply<model.ReceiptBatch>> {
         checked(
             query,
-            shape({}, { after_id: positive, limit: where(positive, (n) => n <= 100) }),
+            requestShape({}, { after_id: positive, limit: where(positive, (n) => n <= 100) }),
             'Invalid receipt position or limit.',
         )
         const { after_id = 0, limit = 25 } = query

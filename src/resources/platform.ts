@@ -6,9 +6,16 @@ import {
     type WriteOptions,
     type Reference,
 } from '../internal/resource.js'
-import { list, nonblank, positive, shape, where } from '../internal/guards.js'
+import { list, nonblank, positive, requestShape, where, either } from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
-import { pages, pageQuery, type DateFilter, type ListQuery, type PageOptions } from '../internal/pages.js'
+import {
+    pages,
+    pageQuery,
+    dateFilters,
+    type DateFilter,
+    type ListQuery,
+    type PageOptions,
+} from '../internal/pages.js'
 import * as model from '../models/platform.js'
 import type { Reply } from '../protocol.js'
 
@@ -273,12 +280,12 @@ export type ReviewInput = {
 } & ({ order_id: Reference; tracking_id?: never } | { order_id?: never; tracking_id: string })
 
 const rating = where(positive, (n) => n <= 5)
-const reviewInput = shape(
+const reviewInput = requestShape(
     {
         name: where(nonblank, (name) => name.length <= 40),
         text: where(nonblank, (message) => message.length <= 200),
     },
-    { rating, rate_speed: rating, tracking_id: nonblank },
+    { rating, rate_speed: rating, tracking_id: nonblank, order_id: either(nonblank, positive) },
 )
 
 /**
@@ -324,7 +331,7 @@ export class Account extends Resource {
         options?: CallOptions,
     ): Promise<Reply<readonly model.Review[]>> {
         return this.call(operations.accountReviews, list(model.review), options, {
-            query: pageQuery(query),
+            query: pageQuery(query, [...dateFilters, 'rating', 'order_id']),
         })
     }
 

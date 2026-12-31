@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { Exchanger, ProtocolError } from '../src/index.js'
+import { listen, respond, secret, token } from './support/http.js'
 import {
     hasCardVerification,
     hasIdentityRequirements,
     hasIdentityVerification,
     hasRequirements,
+    submission,
     hasUploadIntent,
 } from '../src/models/verification.js'
 
@@ -114,7 +117,8 @@ test('card image metadata and every additional image must match the published sh
 test('identity records retain the required review and lifecycle fields', () => {
     const verification = {
         id: 1,
-        uuid: null,
+        uuid: 'opaque-public-identity',
+        source: 'manual_kyc',
         purpose: 'identity_verification',
         status,
         review: { reason: null, comment: null, reviewed_at: null },
@@ -124,7 +128,24 @@ test('identity records retain the required review and lifecycle fields', () => {
     assert.equal(hasIdentityVerification({ verification }), true)
     const { review: _review, ...missingReview } = verification
     assert.equal(hasIdentityVerification({ verification: missingReview }), false)
-    assert.equal(hasIdentityVerification({ verification: { ...verification, files: [10] } }), false)
+    // Unknown response extensions are opaque and never supply a public identifier.
+    assert.ok(hasIdentityVerification({ verification: { ...verification, files: [10], full_name: null } }))
+    const requirements = {
+        identity: { required: true, current: status, create_endpoint: '/identity' },
+        card: { required: false, current: status, create_endpoint: '/cards' },
+    }
+    assert.ok(submission({ submitted: { identity: verification }, requirements }))
+    const { source: _source, ...withoutSource } = verification
+    for (const invalid of [
+        withoutSource,
+        { ...verification, source: 'other' },
+        { ...verification, status: { ...status, verification_id: 2 } },
+        { ...verification, status: { ...status, verification_uuid: 'another-submission' } },
+        ...[null, '', ' ', '00042', ' 42 ', 42].map((uuid) => ({ ...verification, uuid })),
+    ]) {
+        assert.equal(hasIdentityVerification({ verification: invalid }), false)
+        assert.equal(submission({ submitted: { identity: invalid }, requirements }), false)
+    }
 })
 
 test('optional card-photo policy fields are checked when the server includes them', () => {
@@ -160,7 +181,7 @@ test('optional card-photo policy fields are checked when the server includes the
     )
 })
 
-test('upload intents require a UUID even when the lookup used a decimal ID', () => {
+test('upload reservations require an issued UUID', () => {
     const { upload_intent } = uploadIntent()
     assert.ok(
         hasUploadIntent({ upload_intent: { ...upload_intent, uuid: upload_intent.uuid.toUpperCase() } }),
@@ -214,4 +235,44 @@ test('a disabled upload policy can report zero bytes and no allowed extensions',
     assert.equal(hasUploadIntent({ upload_intent: { ...unavailable, max_bytes: -1 } }), false)
     assert.equal(hasUploadIntent({ upload_intent: { ...unavailable, status: 'committed' } }), false)
     assert.equal(hasUploadIntent({ upload_intent: { ...unavailable, allowed_extensions: ['jpg'] } }), false)
+})
+
+test('identity lookups and actions stay bound to the requested manual submission', async (t) => {
+    const uuid = 'Opaque-Public-Identity'
+    const current = { ...status, verification_id: 7, verification_uuid: uuid }
+    const record = {
+        id: 7,
+        uuid,
+        source: 'manual_kyc',
+        purpose: 'identity',
+        status: current,
+        review: { reason: null, comment: null, reviewed_at: null },
+        created_at: null,
+        updated_at: null,
+    }
+    const allowed_actions = { wait_review: { allowed: true }, resubmit_after_reject: { allowed: false } }
+    const responses = [
+        { verification: record },
+        { verification: { ...record, uuid: 'another-submission', status } },
+        { verification: { ...record, status: { ...current, verification_id: 8 } } },
+        { verification: { ...record, status: { ...current, verification_uuid: 'another-submission' } } },
+        { actions: { status: current, allowed_actions } },
+        { actions: { status: { ...current, verification_uuid: uuid.toLowerCase() }, allowed_actions } },
+        { actions: { status, allowed_actions } },
+        { actions: { status, allowed_actions } },
+    ]
+    const origin = await listen(t, (_request, response) => respond(response, responses.shift()))
+    const { verification } = new Exchanger({
+        origin,
+        allowInsecureLoopback: true,
+        credentials: { token, secret },
+    })
+    assert.equal((await verification.identity(uuid)).data.verification.uuid, uuid)
+    for (let index = 0; index < 3; index++) {
+        await assert.rejects(verification.identity(uuid), ProtocolError)
+    }
+    assert.equal((await verification.identityActions(uuid)).data.actions.status.verification_uuid, uuid)
+    await assert.rejects(verification.identityActions(uuid), ProtocolError)
+    await assert.rejects(verification.identityActions(uuid), ProtocolError)
+    assert.ok((await verification.cardActions(7)).data.actions.allowed_actions.wait_review.allowed)
 })

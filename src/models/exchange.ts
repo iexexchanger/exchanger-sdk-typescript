@@ -211,7 +211,6 @@ export const isExchangeRouteDetail = where(
 const capabilityField = shape(
     { key: text, required: flag, type: text, source: text },
     {
-        aliases: list(text),
         alternatives: list(text),
         allowed: list(either(text, integer)),
         schema: either(record, array),

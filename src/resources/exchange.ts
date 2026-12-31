@@ -6,7 +6,7 @@ import {
     nonblank,
     flag,
     list,
-    shape,
+    requestShape,
     oneOf,
     where,
     dictionary,
@@ -25,37 +25,18 @@ import type { Reply } from '../protocol.js'
  */
 export type RouteSelector =
     | { route_id: number }
-    | { direction_id: number }
     | (({ from: string } | { from_currency_id: number }) & ({ to: string } | { to_currency_id: number }))
-
-/**
- * Pricing also accepts payment system identifiers and explicit currency codes on either side.
- * Combine exactly one source with one destination, retaining all significant code digits.
- */
-type PricingRoute =
-    | { route_id: number }
-    | { direction_id: number }
-    | ((
-          | { from: string }
-          | { from_currency_id: number }
-          | { from_code: string }
-          | { income_payment_system: number }
-      ) &
-          (
-              | { to: string }
-              | { to_currency_id: number }
-              | { to_code: string }
-              | { outcome_payment_system: number }
-          ))
 
 /**
  * Positive decimal amount in the source currency and optional pricing choices.
  * Use the exact agreement keys and fee identifiers advertised for this route.
+ * A null type_rate leaves rate selection to the installation and remains
+ * distinct from an omitted key when saving the request for replay.
  */
-export type QuoteInput = PricingRoute & {
+export type QuoteInput = RouteSelector & {
     readonly amount: string
     readonly city_id?: number
-    readonly type_rate?: 0 | 1 | '0' | '1' | 'fixed' | 'floating'
+    readonly type_rate?: 0 | 1 | '0' | '1' | 'fixed' | 'floating' | null
     readonly selected_fees?: readonly { readonly id: number; readonly scope?: 'common' | 'individual' }[]
     readonly checkbox_agreements?: Readonly<Record<string, boolean>>
     readonly card_verification_required?: boolean
@@ -96,8 +77,8 @@ export type SplitTransfer =
  */
 export type OrderInput = QuoteInput & {
     readonly country?: string
-    readonly handover?: Handover
-    readonly outcome_amount?: string
+    readonly handover?: Handover | null
+    readonly outcome_amount?: string | null
     readonly income_account?: string
     readonly outcome_account?: string
     readonly fields_in?: FieldValues
@@ -140,11 +121,11 @@ export interface PaymentSystemFilter {
 
 const inputAmount = where(nonblank, (value) => /^\d+(?:\.\d+)?$/u.test(value) && /[1-9]/u.test(value))
 const splitTransfer = where(
-    shape(
+    requestShape(
         {},
         {
             enabled: flag,
-            fields: list(shape({ label: nonblank, amount: inputAmount })),
+            fields: list(requestShape({ label: nonblank, amount: inputAmount })),
             total: nullable(inputAmount),
         },
     ),
@@ -152,39 +133,24 @@ const splitTransfer = where(
         value.enabled === false ||
         (value.fields !== undefined && value.fields.length > 0 && value.fields.length <= 200),
 )
-const fee = shape({ id: positive }, { scope: oneOf('common', 'individual') })
-const direct = { route_id: positive, direction_id: positive }
-const source = { from_currency_id: positive, from: nonblank }
-const destination = { to_currency_id: positive, to: nonblank }
-const pricingSource = { ...source, from_code: nonblank, income_payment_system: positive }
-const pricingDestination = { ...destination, to_code: nonblank, outcome_payment_system: positive }
+const fee = requestShape({ id: positive }, { scope: oneOf('common', 'individual') })
+const routeFields = {
+    route_id: positive,
+    from_currency_id: positive,
+    from: nonblank,
+    to_currency_id: positive,
+    to: nonblank,
+}
 
 /**
- * Require either one direct selector or one identifier on each side.
- * Ambiguous inputs would otherwise use server-specific selector precedence.
+ * Require a route ID alone or one currency identifier on each side.
+ * Check the combination only after validating each individual field.
  */
-function selector(input: unknown, pricing: boolean): void {
-    const left = pricing ? pricingSource : source
-    const right = pricing ? pricingDestination : destination
-    const rules = { ...direct, ...left, ...right }
-    if (
-        !record(input) ||
-        !shape({}, rules)(input) ||
-        (!pricing && Object.keys(input).some((name) => !Object.hasOwn(rules, name)))
-    ) {
-        throw new InputError('Invalid route selector.')
-    }
-    /**
-     * Count each selector family separately so mixed currency and payment-system pairs remain valid.
-     * Explicitly supplied keys participate even if a caller bypasses the TypeScript input types.
-     */
-    function present(value: object, keys: object): number {
-        return Object.keys(keys).filter((name) => Object.hasOwn(value, name)).length
-    }
-    const single = present(input, direct)
-    const from = present(input, left)
-    const to = present(input, right)
-    if (!(single === 1 && from === 0 && to === 0) && !(single === 0 && from === 1 && to === 1)) {
+function selector(input: Record<string, unknown>): void {
+    const from = Number(Object.hasOwn(input, 'from_currency_id')) + Number(Object.hasOwn(input, 'from'))
+    const to = Number(Object.hasOwn(input, 'to_currency_id')) + Number(Object.hasOwn(input, 'to'))
+    const expected = Object.hasOwn(input, 'route_id') ? 0 : 1
+    if (from !== expected || to !== expected) {
         throw new InputError('Incomplete or ambiguous route selector.')
     }
 }
@@ -202,7 +168,13 @@ function validHandover(value: unknown): value is Handover {
         case 'office':
             return keys === 2 && positive(value.office_id)
         case 'courier':
-            return keys === 2 && nonblank(value.address) && value.address.length <= 1000
+            // Unicode mode counts code points without allocating an array of the full address.
+            return (
+                keys === 2 &&
+                typeof value.address === 'string' &&
+                /^.{1,1000}$/su.test(value.address) &&
+                nonblank(value.address)
+            )
         case 'agreement':
             return keys === 1
         default:
@@ -211,12 +183,9 @@ function validHandover(value: unknown): value is Handover {
 }
 
 const pricingFields = {
-    ...direct,
-    ...pricingSource,
-    ...pricingDestination,
-    amount: inputAmount,
+    ...routeFields,
     city_id: positive,
-    type_rate: oneOf(0, 1, '0', '1', 'fixed', 'floating'),
+    type_rate: oneOf(0, 1, '0', '1', 'fixed', 'floating', null),
     selected_fees: list(fee),
     checkbox_agreements: dictionary(flag),
     card_verification_required: flag,
@@ -225,8 +194,8 @@ const pricingFields = {
 const orderFields = {
     ...pricingFields,
     country: where(nonblank, (value) => /^[A-Za-z]{2}$/u.test(value)),
-    handover: validHandover,
-    outcome_amount: inputAmount,
+    handover: nullable(validHandover),
+    outcome_amount: nullable(inputAmount),
     income_account: nonblank,
     outcome_account: nonblank,
     fields_in: record,
@@ -238,24 +207,22 @@ const orderFields = {
     snapshot: model.snapshot,
 }
 
+const quoteRequest = requestShape({ amount: inputAmount }, pricingFields)
+const orderRequest = requestShape({ amount: inputAmount }, orderFields)
+const routeRequest = requestShape({}, routeFields)
+
 /**
- * Validate pricing terms after safe encoding or parsing. A stored document may
- * include installation extensions. Retain those bytes while checking known terms,
- * including the selected route and its signed snapshot, before a retry.
+ * Apply one order contract to structured and saved requests. Unknown keys
+ * remain valid inside form maps and signed snapshots. The original saved
+ * document is retained byte for byte after validation.
  */
-function validatePricing(input: Record<string, unknown>, kind: 'quote' | 'order' | 'saved'): void {
-    selector(input, true)
-    if (!inputAmount(input.amount)) {
-        throw new InputError('A positive decimal string is required.')
-    }
-    const rules = kind === 'quote' ? pricingFields : orderFields
-    if (
-        (kind !== 'saved' && Object.keys(input).some((name) => !Object.hasOwn(rules, name))) ||
-        !shape({}, rules)(input)
-    ) {
+function validatePricing(input: Record<string, unknown>, kind: 'quote' | 'order'): void {
+    const check = kind === 'quote' ? quoteRequest : orderRequest
+    if (!check(input)) {
         throw new InputError('Invalid or unsupported pricing field.')
     }
-    const route = input.route_id ?? input.direction_id
+    selector(input)
+    const route = input.route_id
     if (route !== undefined && record(input.snapshot) && route !== input.snapshot.route_id) {
         throw new InputError('Snapshot does not match the selected route.')
     }
@@ -273,12 +240,9 @@ function pricing(input: QuoteInput | OrderInput, kind: 'quote' | 'order'): JsonB
  * Capture a directly selected route before dispatch. A caller can reuse its
  * input object while HTTP is pending. Currency pairs defer resolution to the API.
  */
-function selectedRoute(input: PricingRoute): number | undefined {
+function selectedRoute(input: RouteSelector): number | undefined {
     if ('route_id' in input) {
         return input.route_id
-    }
-    if ('direction_id' in input) {
-        return input.direction_id
     }
     return undefined
 }
@@ -310,7 +274,18 @@ export class Catalog extends Resource {
         options?: CallOptions,
     ): Promise<Reply<readonly model.PaymentSystem[]>> {
         return this.call(operations.catalogPaymentSystems, list(model.paymentSystem), options, {
-            query: pageQuery(query),
+            query: pageQuery(query, [
+                'id',
+                'payment_id',
+                'code_currency_id',
+                'side',
+                'from_currency_id',
+                'to_currency_id',
+                'currency_code',
+                'letter_code',
+                'short_code',
+                'network',
+            ]),
         })
     }
 
@@ -349,7 +324,9 @@ export class Catalog extends Resource {
         query: ListQuery<RouteFilter> = {},
         options?: CallOptions,
     ): Promise<Reply<readonly model.Route[]>> {
-        return this.call(operations.catalogRoutes, list(model.route), options, { query: pageQuery(query) })
+        return this.call(operations.catalogRoutes, list(model.route), options, {
+            query: pageQuery(query, ['id', 'from_currency_id', 'to_currency_id', 'from', 'to']),
+        })
     }
 
     /**
@@ -407,7 +384,10 @@ export class Catalog extends Resource {
      */
     async resolve(query: RouteSelector, options?: CallOptions): Promise<Reply<model.RouteDetails>> {
         encodeJson(query)
-        selector(query, false)
+        if (!routeRequest(query)) {
+            throw new InputError('Invalid route selector.')
+        }
+        selector(query)
         const route = selectedRoute(query)
         const result = where(
             model.isExchangeRouteDetail,
@@ -629,7 +609,7 @@ export class Exchange extends Resource {
     ): Promise<Reply<{ order: Order }>> {
         const body =
             typeof input === 'string'
-                ? JsonBody.restore(input, (fields) => validatePricing(fields, 'saved'))
+                ? JsonBody.restore(input, (fields) => validatePricing(fields, 'order'))
                 : pricing(input, 'order')
         return this.call(operations.exchangeSubmit, orderResult, options, { body, key })
     }

@@ -297,11 +297,11 @@ test('route reads and pricing reject valid responses for another requested direc
         allowInsecureLoopback: true,
         credentials: { token, secret },
     })
-    await assert.rejects(catalog.resolve({ direction_id: 18 }), ProtocolError)
+    await assert.rejects(catalog.resolve({ route_id: 18 }), ProtocolError)
     await assert.rejects(catalog.details(18), ProtocolError)
     await assert.rejects(catalog.capabilities(18), ProtocolError)
     await assert.rejects(exchange.quote({ route_id: 18, amount: '10' }), ProtocolError)
-    await assert.rejects(exchange.preflight({ direction_id: 18, amount: '10' }), ProtocolError)
+    await assert.rejects(exchange.preflight({ route_id: 18, amount: '10' }), ProtocolError)
     await assert.rejects(exchange.simulate({ route_id: 18, amount: '10' }), ProtocolError)
     const original = { route_id: 17, amount: '10' }
     const pending = exchange.quote(original)

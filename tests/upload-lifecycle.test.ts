@@ -38,14 +38,11 @@ test('a reservation must start pending and belong to the requested purpose', asy
     await assert.rejects(stale.begin({ purpose: 'card_verification' }), ProtocolError)
 })
 
-test('concurrent status lookups bind each result to its UUID or decimal identifier', async (t) => {
+test('concurrent status lookups bind each result to its reservation UUID', async (t) => {
     const files = await filesWith(t, committed)
     await Promise.all([
         files.status(reservation.uuid.toUpperCase()),
-        files.status('0007'),
-        // JavaScript callers can also pass a positive numeric path identifier.
-        Reflect.apply(files.status, files, [7]),
-        assert.rejects(files.status('8'), ProtocolError),
+        files.status(reservation.uuid),
         assert.rejects(files.status('a7b3bee9-8a12-4c04-a41a-d021e71acdda'), ProtocolError),
     ])
 })
@@ -62,8 +59,8 @@ test('a commit cannot acknowledge another reservation, a pending file or a diffe
         status: 'consumed',
         file: { size: null, checksum: null },
     })
-    await recovered.commit('007', photo)
-    await assert.rejects(files.commit('8', photo), ProtocolError)
+    await recovered.commit(reservation.uuid, photo)
+    await assert.rejects(files.commit('a7b3bee9-8a12-4c04-a41a-d021e71acdda', photo), ProtocolError)
     const pending = await filesWith(t, reservation)
     await assert.rejects(pending.commit(reservation.uuid, photo), ProtocolError)
     const truncated = await filesWith(t, { ...committed, file: { size: photo.size - 1 } })

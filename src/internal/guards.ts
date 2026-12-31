@@ -51,6 +51,19 @@ export function shape<R extends Fields, O extends Fields = Record<never, never>>
 }
 
 /**
+ * Accept only declared keys on fixed request objects. The server may ignore
+ * obsolete parameters silently, so reject them before signing the request.
+ * Dynamic form maps and response extensions use their own open validators.
+ */
+export function requestShape<R extends Fields, O extends Fields = Record<never, never>>(
+    required: R,
+    optional?: O,
+): Guard<Shape<R, O>> {
+    const keys = new Set([...Object.keys(required), ...Object.keys(optional ?? {})])
+    return where(shape(required, optional), (value) => Object.keys(value).every((name) => keys.has(name)))
+}
+
+/**
  * Checks every element, including nested lists and empty collections.
  * Reject the entire collection when one entry cannot be exposed under the promised item type.
  */

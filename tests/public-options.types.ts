@@ -156,3 +156,48 @@ export type UploadMediaType = Assert<
 export type UploadChecksum = Assert<
     Equal<import('../src/index.js').UploadIntent['file']['checksum'], string | null | undefined>
 >
+
+/**
+ * Current identity records are addressed by their public string. The numeric
+ * row ID belongs to a separate namespace and cannot identify a submission.
+ */
+export type IdentityReference = Assert<Equal<Parameters<Exchanger['verification']['identity']>[0], string>>
+export type IdentityActionReference = Assert<
+    Equal<Parameters<Exchanger['verification']['identityActions']>[0], string>
+>
+export type IdentityPublicID = Assert<Equal<import('../src/index.js').IdentityVerification['uuid'], string>>
+export type IdentitySource = Assert<
+    Equal<import('../src/index.js').IdentityVerification['source'], 'manual_kyc'>
+>
+
+/**
+ * Route selectors use the published route ID or the two currency sides.
+ * Verification policy lookups keep their independent payment-system selectors.
+ */
+export type RejectDirectionAlias = Assert<
+    Equal<{ direction_id: number } extends import('../src/index.js').RouteSelector ? true : false, false>
+>
+export type RejectPaymentPairAlias = Assert<
+    Equal<
+        { income_payment_system: number; outcome_payment_system: number; amount: string } extends QuoteInput
+            ? true
+            : false,
+        false
+    >
+>
+
+/**
+ * Card evidence links to an order through the same key used by checkout.
+ * Order references on a returned verification remain independent.
+ */
+export type RejectCardOrderAlias = Assert<
+    Equal<'order_id' extends keyof import('../src/index.js').CardInput ? true : false, false>
+>
+
+/**
+ * A form builder can rely on the published field key. Server extensions
+ * cannot supply a second typed spelling for an order input.
+ */
+export type CanonicalFormKeys = Assert<
+    Equal<import('../src/index.js').RouteCapabilities['fields'][number]['aliases'], unknown>
+>

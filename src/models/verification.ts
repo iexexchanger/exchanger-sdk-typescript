@@ -101,17 +101,28 @@ export const hasIdentityRequirements = shape({
         handoff_url: nullable(text),
     }),
 })
-const identity = shape(
-    {
-        id: positive,
-        uuid: nullable(text),
-        purpose: text,
-        status,
-        review: shape({ reason: nullable(text), comment: nullable(text), reviewed_at: nullable(text) }),
-        created_at: nullable(text),
-        updated_at: nullable(text),
-    },
-    { source: oneOf('manual_kyc'), full_name: nullable(text), files: list(text) },
+/**
+ * Identity submission IDs are opaque public strings. Decimal database IDs
+ * cannot be used to look up a manual submission or its review actions.
+ */
+export const identityReference = where(nonblank, (value) => !/^\d+$/u.test(value.trim()))
+const identityRecord = shape({
+    id: positive,
+    uuid: identityReference,
+    source: oneOf('manual_kyc'),
+    purpose: text,
+    status,
+    review: shape({ reason: nullable(text), comment: nullable(text), reviewed_at: nullable(text) }),
+    created_at: nullable(text),
+    updated_at: nullable(text),
+})
+// A manual review can repeat both identifiers in its status. Keep the
+// decision attached to the same submission in standalone and combined replies.
+const identity = where(
+    identityRecord,
+    ({ id, uuid, status }) =>
+        (status.verification_uuid === undefined || status.verification_uuid === uuid) &&
+        (status.verification_id == null || status.verification_id === id),
 )
 const photo = { image: nullable(text), preview: nullable(text) }
 const card = shape(

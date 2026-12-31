@@ -79,7 +79,7 @@ function sample(endpoint: Endpoint, binding: Binding): unknown[] {
         case 'verification.submitIdentity':
             return [{ fields: {} }]
         case 'verification.submitCard':
-            return [{ card_number: 'synthetic-card', file_intent: 'synthetic-intent' }]
+            return [{ card_number: 'synthetic-card', file_intent: '70df4c90-2e0c-4f51-bf22-675fb00c6210' }]
         case 'verification.submit':
             return [...path, { identity: { fields: {} } }]
         case 'subscriptions.subscribe':

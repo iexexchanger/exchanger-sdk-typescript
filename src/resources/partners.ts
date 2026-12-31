@@ -2,7 +2,14 @@ import { InputError } from '../errors.js'
 import { Resource, identifier, type CallOptions } from '../internal/resource.js'
 import { nonblank, nullable, positive, shape, where } from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
-import { pageQuery, pages, type DateFilter, type ListQuery, type PageOptions } from '../internal/pages.js'
+import {
+    pageQuery,
+    pages,
+    dateFilters,
+    type DateFilter,
+    type ListQuery,
+    type PageOptions,
+} from '../internal/pages.js'
 import { JsonBody } from '../internal/values.js'
 import * as model from '../models/partners.js'
 import type { Reply } from '../protocol.js'
@@ -170,7 +177,7 @@ export class Partners extends Resource {
         options?: CallOptions,
     ): Promise<Reply<readonly model.Referral[]>> {
         return this.call(operations.partnersReferrals, model.isPartnerReferrals, options, {
-            query: pageQuery(query),
+            query: pageQuery(query, [...dateFilters, 'id', 'client_id', 'client_email', 'client_name']),
         })
     }
 
@@ -211,7 +218,18 @@ export class Partners extends Resource {
         options?: CallOptions,
     ): Promise<Reply<readonly model.PartnerExchange[]>> {
         return this.call(operations.partnersExchanges, model.isPartnerExchanges, options, {
-            query: pageQuery(query),
+            query: pageQuery(query, [
+                ...dateFilters,
+                'id',
+                'order_id',
+                'client_id',
+                'status',
+                'order_public_id',
+                'order_tracking_id',
+                'client_email',
+                'bonus_min',
+                'bonus_max',
+            ]),
         })
     }
 
@@ -279,7 +297,16 @@ export class Payouts extends Resource {
         options?: CallOptions,
     ): Promise<Reply<readonly model.Payout[]>> {
         return this.call(operations.payoutsList, model.isPartnerPayouts, options, {
-            query: pageQuery(query),
+            query: pageQuery(query, [
+                ...dateFilters,
+                'id',
+                'public_id',
+                'wallet',
+                'status',
+                'currency',
+                'amount_min',
+                'amount_max',
+            ]),
         })
     }
 

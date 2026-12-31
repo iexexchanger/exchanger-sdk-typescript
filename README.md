@@ -6,13 +6,13 @@ Use Public API v3 from a Node.js service. Quote an exchange, validate an order, 
 
 ## Install
 
-The package uses ES modules on Node.js 24 or newer. Keep signing credentials on the server.
+Use Node.js 24 or newer with ES modules. Install the compiled package from the [GitHub release](https://github.com/iexexchanger/exchanger-sdk-typescript/releases/tag/v0.2.1) and keep signing credentials on the server.
 
 ```sh
-npm install @iexexchanger/exchanger-sdk
+npm install https://github.com/iexexchanger/exchanger-sdk-typescript/releases/download/v0.2.1/iexexchanger-exchanger-sdk-0.2.1.tgz
 ```
 
-**Upgrading from 0.1.x?** Version 0.2 changes the client constructor, resource methods and response fields. Review the [migration table](CHANGELOG.md#breaking-changes) before upgrading.
+The installation command targets the published release. The [changelog](CHANGELOG.md) lists changes on `main` that are pending release.
 
 ## Check your connection
 
@@ -61,7 +61,23 @@ if (can_create_order) {
 
 Preflight checks the proposed order without creating it. Use `await client.catalog.capabilities(17)` to discover required fields and uploads. Repeat preflight after completing the form.
 
-Once the customer approves the final terms, persist the serialized body and a unique operation key together. Submit the saved pair with `await client.exchange.submit(body, key)`. Read `reply.data.order.public_id` to track the order and `reply.replayed` to recognize a replay.
+## Submit and track an order
+
+After the customer approves the terms, store the exact string from `serializeOrder(order)` together with a unique operation key. Call the first function from a worker that has loaded this pair. Save the returned public ID before scheduling a status check.
+
+```ts
+async function submitApprovedOrder(client: Exchanger, body: string, key: string): Promise<string> {
+    const reply = await client.exchange.submit(body, key)
+    return reply.data.order.public_id
+}
+
+async function readOrderState(client: Exchanger, publicId: string): Promise<string> {
+    const reply = await client.orders.summary(publicId)
+    return reply.data.status.key
+}
+```
+
+If submission times out, [retry with the same bytes and key](docs/workflows.md#recover-a-write-after-a-timeout). Once you have the public ID, use it for subsequent reads. See the runnable examples for [submission](https://github.com/iexexchanger/exchanger-sdk-typescript/blob/main/examples/08-create-order.ts) and [tracking](https://github.com/iexexchanger/exchanger-sdk-typescript/blob/main/examples/05-order-status.ts).
 
 ## Read order history
 
