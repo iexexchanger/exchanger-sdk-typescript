@@ -67,21 +67,9 @@
     "service": "catalog",
     "method": "resolve"
   },
-  "getPrivateExchangeRoutesByRouteDetails": {
-    "service": "catalog",
-    "method": "details"
-  },
-  "getPrivateExchangeRoutesByRouteCapabilities": {
+  "getPrivateExchangeRoutesCapabilities": {
     "service": "catalog",
     "method": "capabilities"
-  },
-  "getPrivateExchangeRoutesByFromByToDetails": {
-    "service": "catalog",
-    "method": "pairDetails"
-  },
-  "getPrivateExchangeRoutesByFromByToCapabilities": {
-    "service": "catalog",
-    "method": "pairCapabilities"
   },
   "postPrivateExchangeQuotes": {
     "service": "exchange",
@@ -102,14 +90,6 @@
   "getPrivateExchangeOrdersByOrder": {
     "service": "orders",
     "method": "find"
-  },
-  "deletePrivateExchangeOrdersByOrder": {
-    "service": "orders",
-    "method": "cancelByDelete"
-  },
-  "getPrivateExchangeOrdersByOrderStatus": {
-    "service": "orders",
-    "method": "status"
   },
   "getPrivateExchangeOrdersByOrderActions": {
     "service": "orders",
@@ -138,10 +118,6 @@
   "getPrivateOrders": {
     "service": "history",
     "method": "list"
-  },
-  "getPrivateOrdersByOrder": {
-    "service": "history",
-    "method": "get"
   },
   "getPrivateExchangeOrdersByOrderPaymentInstructions": {
     "service": "payments",

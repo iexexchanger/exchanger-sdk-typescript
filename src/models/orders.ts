@@ -124,7 +124,6 @@ export const isOrder = shape({
     }),
 })
 export const orderResult = shape({ order: isOrder })
-export const statusResult = shape({ order: isOrder, status: state })
 export const orderSummary = shape({ order: shape(identity), status: state, updated_at: nullable(text) })
 // The current state can allow an action even when this credential lacks its scope.
 // Keep the two flags separate so a UI can explain why the action is unavailable.

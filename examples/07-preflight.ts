@@ -3,7 +3,7 @@ import { routeId, run, setting } from './cli.js'
 
 /**
  * Request a fresh quote, attach its snapshot to the draft and check eligibility.
- * Inspect both flags and any missing field names or validation codes even on
+ * Inspect the decision, missing field names and validation codes even on
  * HTTP success. This command never submits the draft or saves payment details.
  */
 await run(async () => {
@@ -20,10 +20,9 @@ await run(async () => {
         ...(source ? { income_account: source } : {}),
         ...(destination ? { outcome_account: destination } : {}),
     })
-    const { allowed, can_create_order, missing_fields, validation_issues } = review.data.preflight
+    const { allowed, missing_fields, validation_issues } = review.data.preflight
     return {
         allowed,
-        can_create_order,
         missing_fields: missing_fields.map((item) => item.field),
         validation_issues: validation_issues.map((item) => ({ field: item.field, code: item.code })),
     }

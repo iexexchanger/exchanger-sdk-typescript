@@ -1,6 +1,17 @@
+import { InputError } from '../errors.js'
 import { verifyWebhook } from '../webhook-verifier.js'
 import { Resource, checked, type CallOptions, type WriteOptions } from '../internal/resource.js'
-import { requestShape, nonblank, list, oneOf, record, where } from '../internal/guards.js'
+import {
+    requestShape,
+    nonblank,
+    boundedText,
+    list,
+    oneOf,
+    record,
+    where,
+    nullable,
+    uuid,
+} from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
 import {
     pageQuery,
@@ -17,7 +28,7 @@ import type { Reply } from '../protocol.js'
  * Destination for signed notifications. The receiving server needs the returned secret
  * to verify the exact bytes of each delivery independently of API authentication.
  */
-export interface SubscriptionInput {
+interface Destination {
     readonly name: string
     readonly url: string
     readonly events: readonly string[]
@@ -25,19 +36,35 @@ export interface SubscriptionInput {
 }
 
 /**
- * Partial destination changes. Omitting a property keeps its current server value.
- * Supply at least one change. Set status to paused to keep the existing configuration.
+ * The service activates new subscriptions on creation. Supply the receiver
+ * and event selection now, then use an update to pause or disable delivery.
  */
-export type SubscriptionUpdate = Partial<SubscriptionInput> & {
-    readonly status?: 'active' | 'paused' | 'disabled'
+export interface SubscriptionInput extends Destination {
+    readonly status?: never
 }
 
 /**
- * Choose the destination and sample for an API test event.
- * A custom payload should contain only synthetic values.
+ * All settings that can be replaced after registration. The status controls
+ * delivery without losing the selected events or changing the receiver.
+ */
+interface EditableSettings extends Destination {
+    readonly status: 'active' | 'paused' | 'disabled'
+}
+
+/**
+ * Each update supplies at least one change. Include only the settings to
+ * replace so unrelated settings retain their current values on the server.
+ */
+export type SubscriptionUpdate = {
+    [Key in keyof EditableSettings]-?: Required<Pick<EditableSettings, Key>> & Partial<EditableSettings>
+}[keyof EditableSettings]
+
+/**
+ * Supply one endpoint UUID to restrict delivery. Omission or explicit null
+ * selects all matching subscriptions. Keep custom test payloads synthetic.
  */
 export interface TestInput {
-    readonly endpoint_id?: string
+    readonly endpoint_id?: string | null
     readonly event_type?: string
     readonly payload?: Readonly<Record<string, unknown>>
 }
@@ -55,7 +82,7 @@ export interface EventFilter extends DateFilter {
 }
 
 /**
- * Find deliveries for a destination, event or request correlation identifier.
+ * Filter deliveries by endpoint UUID, event UUID or request correlation ID.
  * A failed delivery can have multiple attempts, each reported under the same identifier.
  */
 export interface DeliveryFilter extends DateFilter {
@@ -67,12 +94,9 @@ export interface DeliveryFilter extends DateFilter {
 }
 
 const destination = {
-    name: where(nonblank, (name) => name.length <= 80),
-    url: where(
-        nonblank,
-        (value) => value.length <= 500 && value.startsWith('https://') && URL.canParse(value),
-    ),
-    events: where(list(nonblank), (values) => values.length > 0),
+    name: boundedText(80),
+    url: where(boundedText(500), (value) => value.startsWith('https://') && URL.canParse(value)),
+    events: where(list(boundedText(120)), (values) => values.length > 0 && values.length <= 50),
 }
 const protocol = { payload_version: oneOf('v2') }
 const subscriptionInput = requestShape(destination, protocol)
@@ -80,7 +104,18 @@ const update = where(
     requestShape({}, { ...destination, ...protocol, status: oneOf('active', 'paused', 'disabled') }),
     (value) => Object.keys(value).length > 0,
 )
-const testInput = requestShape({}, { endpoint_id: nonblank, event_type: nonblank, payload: record })
+const testInput = requestShape({}, { endpoint_id: nullable(uuid), event_type: nonblank, payload: record })
+
+/**
+ * Webhook URLs identify subscriptions, events and deliveries by public UUID.
+ * Reject malformed values before dispatch and keep the original spelling
+ * intact for signing. Error messages must not include the supplied value.
+ */
+function requireWebhookUuid(value: string): void {
+    if (!uuid(value)) {
+        throw new InputError('Provide the public UUID of the webhook endpoint, event or delivery.')
+    }
+}
 
 /**
  * `client.subscriptions` configures webhook destinations, event selections and signing
@@ -140,10 +175,11 @@ export class Subscriptions extends Resource {
      * list may be empty if nothing matches. Scheduling succeeds independently of receiver
      * acknowledgement. Check delivery history before queuing another sample.
      *
-     * @param input - Optional endpoint, sample event type and payload. Omit to use the installation
-     *     defaults.
+     * @param input - Optional endpoint UUID, sample event type and payload. A null or omitted
+     *     endpoint selects all matching subscriptions.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The test event and the deliveries scheduled for matching receivers.
+     * @throws InputError - An explicit endpoint must be a UUID or null.
      * @throws ApiError - The installation can reject an unknown endpoint or unsupported sample type.
      * @see `client.notifications.deliveries`
      */
@@ -159,13 +195,14 @@ export class Subscriptions extends Resource {
      * update. The fingerprint can help identify the installed secret, but the response cannot
      * be used to reconstruct that secret.
      *
-     * @param webhook - Endpoint ID from the subscription list.
+     * @param webhook - Endpoint UUID from the subscription list.
      * @param options - Abort signal, locale and correlation ID for this request.
      * @returns The current destination and delivery counters in `data.endpoint`.
      * @throws ApiError - The endpoint must belong to the integration whose credentials are in use.
      * @see `client.subscriptions.update`
      */
-    get(webhook: string, options?: CallOptions): Promise<Reply<{ endpoint: model.Subscription }>> {
+    async get(webhook: string, options?: CallOptions): Promise<Reply<{ endpoint: model.Subscription }>> {
+        requireWebhookUuid(webhook)
         return this.call(operations.subscriptionsGet, model.subscription, options, { path: { webhook } })
     }
 
@@ -176,7 +213,7 @@ export class Subscriptions extends Resource {
      * selection and status. If the reply is interrupted, read the endpoint before repeating a
      * change that affects future deliveries.
      *
-     * @param webhook - Endpoint ID from the subscription list.
+     * @param webhook - Endpoint UUID from the subscription list.
      * @param input - Nonempty patch containing only the endpoint settings to replace.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The receiver configuration after the patch in `data.endpoint`.
@@ -189,6 +226,7 @@ export class Subscriptions extends Resource {
         input: SubscriptionUpdate,
         options?: WriteOptions,
     ): Promise<Reply<{ endpoint: model.Subscription }>> {
+        requireWebhookUuid(webhook)
         const body = checked(input, update, 'Invalid or empty subscription update.')
         return this.write(operations.subscriptionsUpdate, model.subscription, options, {
             path: { webhook },
@@ -203,13 +241,14 @@ export class Subscriptions extends Resource {
      * responsibility. If the request times out, reconcile against the endpoint list before
      * attempting another deletion.
      *
-     * @param webhook - Endpoint ID from the subscription list.
+     * @param webhook - Endpoint UUID from the subscription list.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The deleted endpoint ID and the server's `deleted` acknowledgement.
      * @throws ApiError - A previously removed endpoint can leave no matching subscription to delete.
      * @see `client.subscriptions.list`
      */
-    unsubscribe(webhook: string, options?: WriteOptions): Promise<Reply<model.RemovedSubscription>> {
+    async unsubscribe(webhook: string, options?: WriteOptions): Promise<Reply<model.RemovedSubscription>> {
+        requireWebhookUuid(webhook)
         return this.write(operations.subscriptionsUnsubscribe, model.removed, options, {
             path: { webhook },
         })
@@ -222,17 +261,18 @@ export class Subscriptions extends Resource {
      * response can leave the endpoint using a different secret. Inspect its fingerprint and
      * coordinate recovery before issuing another rotation.
      *
-     * @param webhook - Endpoint ID from the subscription list.
+     * @param webhook - Endpoint UUID from the subscription list.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The updated endpoint in `data.endpoint` with its newly issued secret.
      * @throws ApiError - Rotation requires write permission for the specified endpoint.
      * @throws TransportError - The receiver may need a new signing secret even if no response arrived.
      * @see `client.notifications.verifyWebhook`
      */
-    rotateSecret(
+    async rotateSecret(
         webhook: string,
         options?: WriteOptions,
     ): Promise<Reply<{ endpoint: model.Subscription }>> {
+        requireWebhookUuid(webhook)
         return this.write(operations.subscriptionsRotateSecret, model.subscription, options, {
             path: { webhook },
         })
@@ -318,13 +358,14 @@ export class Notifications extends Resource {
      * event can have more than one delivery. Use the destination-specific delivery ID for
      * troubleshooting or retrying a single notification.
      *
-     * @param event - Event ID shared by associated deliveries.
+     * @param event - Event UUID shared by associated deliveries.
      * @param options - Abort signal, locale and correlation ID for this request.
      * @returns The event record and any delivery summaries under `data.event`.
      * @throws ApiError - The event must be visible to the authenticated integration.
      * @see `client.notifications.delivery`
      */
-    event(event: string, options?: CallOptions): Promise<Reply<{ event: model.NotificationEvent }>> {
+    async event(event: string, options?: CallOptions): Promise<Reply<{ event: model.NotificationEvent }>> {
+        requireWebhookUuid(event)
         return this.call(operations.notificationsEvent, model.eventResult, options, { path: { event } })
     }
 
@@ -345,15 +386,22 @@ export class Notifications extends Resource {
         query: ListQuery<DeliveryFilter> = {},
         options?: CallOptions,
     ): Promise<Reply<{ deliveries: readonly model.Delivery[] }>> {
+        const parameters = pageQuery(query, [
+            ...dateFilters,
+            'status',
+            'endpoint_id',
+            'event_id',
+            'event_type',
+            'correlation_id',
+        ])
+        // Read filter values only after pageQuery screens the input for accessors.
+        for (const id of [query.filter?.endpoint_id, query.filter?.event_id]) {
+            if (id !== undefined) {
+                requireWebhookUuid(id)
+            }
+        }
         return this.call(operations.notificationsDeliveries, model.deliveries, options, {
-            query: pageQuery(query, [
-                ...dateFilters,
-                'status',
-                'endpoint_id',
-                'event_id',
-                'event_type',
-                'correlation_id',
-            ]),
+            query: parameters,
         })
     }
 
@@ -383,14 +431,15 @@ export class Notifications extends Resource {
      * requesting another attempt. The receiver response omits body contents, so use trace
      * identifiers to correlate diagnostics.
      *
-     * @param delivery - Identifier of the delivery to this particular destination.
+     * @param delivery - UUID of the delivery to this particular destination.
      * @param options - Abort signal, locale and correlation ID for this request.
      * @returns The delivery status, attempts and retry restrictions in `data.delivery`.
      * @throws ApiError - The identifier must reference an accessible delivery rather than its parent
      *     event.
      * @see `client.notifications.retry`
      */
-    delivery(delivery: string, options?: CallOptions): Promise<Reply<{ delivery: model.Delivery }>> {
+    async delivery(delivery: string, options?: CallOptions): Promise<Reply<{ delivery: model.Delivery }>> {
+        requireWebhookUuid(delivery)
         return this.call(operations.notificationsDelivery, model.deliveryResult, options, {
             path: { delivery },
         })
@@ -403,14 +452,15 @@ export class Notifications extends Resource {
      * reason protocol_retired. A successful request does not prove receipt. Check the delivery
      * again after a timeout and deduplicate by event ID at the receiver.
      *
-     * @param delivery - Identifier of the delivery to this particular destination.
+     * @param delivery - UUID of the delivery to this particular destination.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The retry scheduling state in `data.delivery`. Read it again for the eventual receiver outcome.
      * @throws ApiError - An archived delivery cannot be retried after its protocol is retired.
      * @throws TransportError - A retry may already have been queued.
      * @see `client.notifications.delivery`
      */
-    retry(delivery: string, options?: WriteOptions): Promise<Reply<{ delivery: model.Delivery }>> {
+    async retry(delivery: string, options?: WriteOptions): Promise<Reply<{ delivery: model.Delivery }>> {
+        requireWebhookUuid(delivery)
         return this.write(operations.notificationsRetry, model.deliveryResult, options, {
             path: { delivery },
         })

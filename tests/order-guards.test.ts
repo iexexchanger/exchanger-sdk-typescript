@@ -94,6 +94,35 @@ const order = {
     },
 }
 
+test('find reads the full order and summary polls the current state using the same public ID', async (t) => {
+    const summary = {
+        order: { public_id: order.public_id, tracking_id: order.tracking_id },
+        status: state,
+        updated_at: '2026-12-10T12:00:00Z',
+    }
+    const paths: string[] = []
+    const origin = await listen(t, (request, response) => {
+        paths.push(request.url ?? '')
+        respond(response, paths.length === 1 ? order : summary)
+    })
+    const client = new Exchanger({ origin, credentials: { token, secret }, allowInsecureLoopback: true })
+    const full = await client.orders.find(order.public_id)
+    assert.equal(full.data.amounts.receive, '9.00')
+    assert.equal(full.data.status.key, 'pending_payment')
+
+    const current = await client.orders.summary(full.data.public_id)
+    assert.equal(current.data.order.public_id, full.data.public_id)
+    assert.equal(current.data.status.key, full.data.status.key)
+    assert.equal(current.data.updated_at, summary.updated_at)
+    assert.equal('customer' in current.data.order, false)
+    assert.deepEqual(paths, [
+        '/api/v3/private/exchange/orders/public-12',
+        '/api/v3/private/exchange/orders/public-12/status-summary',
+    ])
+    assert.equal('status' in client.orders, false)
+    assert.equal('get' in client.history, false)
+})
+
 test('a complete order accepts nullable sections and both payment timing forms', () => {
     assert.equal(isOrder(order), true)
     assert.equal(isOrder({ ...order, payment: { ...order.payment, request_timing: requestTiming } }), true)

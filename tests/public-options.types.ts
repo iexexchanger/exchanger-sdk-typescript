@@ -1,5 +1,10 @@
 import type {
     QuoteInput,
+    ApiError,
+    RouteCapabilities,
+    OperationContract,
+    Quote,
+    RouteSelector,
     OrderInput,
     OrderFilter,
     Exchanger,
@@ -115,6 +120,62 @@ export type RejectIncompletePair = Assert<
 export type RejectNumericAmount = Assert<
     Equal<{ route_id: number; amount: number } extends OrderInput ? true : false, false>
 >
+
+/**
+ * Contract and form lookups share the same selector. Even a saved variable
+ * cannot specify both a route and a pair, or two identifiers for one side.
+ */
+export type ContractSelector = Assert<Equal<Parameters<Exchanger['catalog']['resolve']>[0], RouteSelector>>
+export type CapabilitySelector = Assert<
+    Equal<Parameters<Exchanger['catalog']['capabilities']>[0], RouteSelector>
+>
+export type RejectAmbiguousRoute = Assert<
+    Equal<{ route_id: number; from: string; to: string } extends RouteSelector ? true : false, false>
+>
+export type RejectDuplicateSource = Assert<
+    Equal<
+        { from: string; from_currency_id: number; to: string } extends RouteSelector ? true : false,
+        false
+    >
+>
+
+/**
+ * Checkout preserves the exact named rate choice from the quote. Supplying
+ * null explicitly and omitting the property are separate legal inputs.
+ */
+export type QuoteRateSelection = Assert<
+    Equal<QuoteInput['type_rate'], 'fixed' | 'floating' | null | undefined>
+>
+export type OrderRateSelection = Assert<Equal<OrderInput['type_rate'], QuoteInput['type_rate']>>
+
+/**
+ * Route terms and capabilities expose the same rate mode names. Descriptions
+ * and fees are nullable and a capability report can omit the rate options.
+ */
+export type CapabilityRateDefault = Assert<
+    Equal<RouteCapabilities['rate']['default'], 'fixed' | 'floating' | undefined>
+>
+export type CapabilityRateFee = Assert<
+    Equal<NonNullable<NonNullable<RouteCapabilities['rate']['modes']>['fixed']>['fee'], string | null>
+>
+export type ContractRateDescription = Assert<
+    Equal<NonNullable<OperationContract['contract']['rate']>['description'], string | null | undefined>
+>
+
+/**
+ * The server calculates checkbox charges. Their entry format belongs to
+ * the installation, while the surrounding list is part of the quote.
+ */
+export type CalculatedCheckboxFees = Assert<
+    Equal<NonNullable<Quote['adjustments']>['checkbox_fees'], readonly unknown[] | undefined>
+>
+
+/**
+ * An absent explanation is represented by null. Every other details value
+ * is a map whose entries depend on the rejection code.
+ */
+export type ErrorContext = Assert<Equal<ApiError['details'], Readonly<Record<string, unknown>> | null>>
+
 export type RejectTwoStateSelectors = Assert<
     Equal<{ status: 'active'; status_id: number } extends OrderFilter ? true : false, false>
 >
@@ -131,6 +192,32 @@ export type ExactChoiceCode = Assert<
  */
 export type RequireVerificationSelector = Assert<
     Equal<{} extends import('../src/index.js').VerificationQuery ? true : false, false>
+>
+
+/**
+ * Checkout requests identify exactly one context. A variable containing
+ * unrelated selectors must also fail structural type checking.
+ */
+export type ForbidMixedVerificationSelectors = Assert<
+    Equal<
+        { order: string; route_id: number } extends import('../src/index.js').VerificationQuery
+            ? true
+            : false,
+        false
+    >
+>
+
+/**
+ * A published identity form may request only documents. The standalone
+ * request and the identity section of a combined request share this type.
+ */
+export type AllowDocumentOnlyIdentity = Assert<
+    Equal<
+        { file_intents_by_field: { proof: string[] } } extends import('../src/index.js').IdentityInput
+            ? true
+            : false,
+        true
+    >
 >
 
 /**
@@ -200,4 +287,34 @@ export type RejectCardOrderAlias = Assert<
  */
 export type CanonicalFormKeys = Assert<
     Equal<import('../src/index.js').RouteCapabilities['fields'][number]['aliases'], unknown>
+>
+
+/**
+ * Only the checkout endpoint receives an order from its path. Standalone
+ * checks must identify the order or provide the source currency in the body.
+ */
+type UnboundCard = { card_number: string; file_intent: string }
+export type StandaloneCardNeedsContext = Assert<
+    Equal<UnboundCard extends Parameters<Exchanger['verification']['submitCard']>[0] ? true : false, false>
+>
+export type CheckoutSuppliesCardContext = Assert<
+    Equal<
+        { card: UnboundCard } extends Parameters<Exchanger['verification']['submit']>[1] ? true : false,
+        true
+    >
+>
+
+/**
+ * Creation cannot pause a webhook. The update endpoint accepts a status
+ * change on its own but needs at least one field, even with a typed variable.
+ */
+type PausedDestination = { name: string; url: string; events: string[]; status: 'paused' }
+export type CreateRejectsStatus = Assert<
+    Equal<
+        PausedDestination extends Parameters<Exchanger['subscriptions']['subscribe']>[0] ? true : false,
+        false
+    >
+>
+export type PatchRequiresAChange = Assert<
+    Equal<{} extends Parameters<Exchanger['subscriptions']['update']>[1] ? true : false, false>
 >

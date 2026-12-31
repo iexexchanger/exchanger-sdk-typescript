@@ -1,9 +1,11 @@
 import { InputError } from '../errors.js'
-import { Resource, identifier, type CallOptions } from '../internal/resource.js'
+import { Resource, checked, identifier, type CallOptions } from '../internal/resource.js'
 import {
     record,
     positive,
     nonblank,
+    boundedText,
+    text,
     flag,
     list,
     requestShape,
@@ -14,33 +16,57 @@ import {
 } from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
 import { pageQuery, pages, type ListQuery, type PageOptions } from '../internal/pages.js'
-import { encodeJson, JsonBody } from '../internal/values.js'
+import { JsonBody } from '../internal/values.js'
 import * as model from '../models/exchange.js'
 import { orderResult, type Order } from '../models/orders.js'
 import type { Reply } from '../protocol.js'
 
 /**
- * Select one direction directly, or resolve it from both currency identifiers.
- * The resolver rejects ambiguous combinations before issuing a signed request.
+ * Identify the currency the customer gives. Preserve a code as text even
+ * when it looks numeric, since the numeric ID belongs to a separate field.
+ */
+type SourceCurrency =
+    | { readonly from: string; readonly from_currency_id?: never }
+    | { readonly from?: never; readonly from_currency_id: number }
+
+/**
+ * Select the currency the customer receives independently of the source.
+ * A destination ID and a destination code cannot both describe the same request.
+ */
+type DestinationCurrency =
+    | { readonly to: string; readonly to_currency_id?: never }
+    | { readonly to?: never; readonly to_currency_id: number }
+
+/**
+ * Identify a route once for contract, form and pricing requests. Supply either
+ * its ID or both sides of an exchange. Each side accepts one code or one ID,
+ * so the sending and receiving sides can use different kinds of identifiers.
  */
 export type RouteSelector =
-    | { route_id: number }
-    | (({ from: string } | { from_currency_id: number }) & ({ to: string } | { to_currency_id: number }))
+    | {
+          readonly route_id: number
+          readonly from?: never
+          readonly from_currency_id?: never
+          readonly to?: never
+          readonly to_currency_id?: never
+      }
+    | ({ readonly route_id?: never } & SourceCurrency & DestinationCurrency)
 
 /**
  * Positive decimal amount in the source currency and optional pricing choices.
  * Use the exact agreement keys and fee identifiers advertised for this route.
- * A null type_rate leaves rate selection to the installation and remains
+ * Select `fixed` or `floating` when the route offers a choice. A null
+ * `type_rate` leaves rate selection to the installation and remains
  * distinct from an omitted key when saving the request for replay.
  */
 export type QuoteInput = RouteSelector & {
     readonly amount: string
-    readonly city_id?: number
-    readonly type_rate?: 0 | 1 | '0' | '1' | 'fixed' | 'floating' | null
+    readonly city_id?: number | null
+    readonly type_rate?: model.RateMode | null
     readonly selected_fees?: readonly { readonly id: number; readonly scope?: 'common' | 'individual' }[]
     readonly checkbox_agreements?: Readonly<Record<string, boolean>>
-    readonly card_verification_required?: boolean
-    readonly promo_code?: string
+    readonly card_verification_required?: boolean | null
+    readonly promo_code?: string | null
 }
 
 /**
@@ -76,18 +102,18 @@ export type SplitTransfer =
  * A changed amount or route requires a fresh quote and matching snapshot.
  */
 export type OrderInput = QuoteInput & {
-    readonly country?: string
+    readonly country?: string | null
     readonly handover?: Handover | null
     readonly outcome_amount?: string | null
-    readonly income_account?: string
-    readonly outcome_account?: string
-    readonly fields_in?: FieldValues
-    readonly fields_out?: FieldValues
-    readonly direction_fields?: FieldValues
-    readonly user_fields?: FieldValues
-    readonly extra_out?: SplitTransfer
-    readonly device_type?: string
-    readonly snapshot?: model.RouteSnapshot
+    readonly income_account?: string | null
+    readonly outcome_account?: string | null
+    readonly fields_in?: FieldValues | null
+    readonly fields_out?: FieldValues | null
+    readonly direction_fields?: FieldValues | null
+    readonly user_fields?: FieldValues | null
+    readonly extra_out?: SplitTransfer | null
+    readonly device_type?: string | null
+    readonly snapshot?: model.RouteSnapshot | null
 }
 
 /**
@@ -134,12 +160,14 @@ const splitTransfer = where(
         (value.fields !== undefined && value.fields.length > 0 && value.fields.length <= 200),
 )
 const fee = requestShape({ id: positive }, { scope: oneOf('common', 'individual') })
+const currencyCode = boundedText(64)
+const account = nullable(boundedText(255, text))
 const routeFields = {
     route_id: positive,
     from_currency_id: positive,
-    from: nonblank,
+    from: currencyCode,
     to_currency_id: positive,
-    to: nonblank,
+    to: currencyCode,
 }
 
 /**
@@ -184,32 +212,43 @@ function validHandover(value: unknown): value is Handover {
 
 const pricingFields = {
     ...routeFields,
-    city_id: positive,
-    type_rate: oneOf(0, 1, '0', '1', 'fixed', 'floating', null),
-    selected_fees: list(fee),
+    city_id: nullable(positive),
+    type_rate: nullable(model.isRateMode),
+    selected_fees: where(list(fee), (items) => items.length <= 128),
     checkbox_agreements: dictionary(flag),
-    card_verification_required: flag,
-    promo_code: nonblank,
+    card_verification_required: nullable(flag),
+    promo_code: nullable(boundedText(64, text)),
 }
 const orderFields = {
     ...pricingFields,
-    country: where(nonblank, (value) => /^[A-Za-z]{2}$/u.test(value)),
+    country: nullable(where(text, (value) => /^[A-Za-z]{2}$/u.test(value))),
     handover: nullable(validHandover),
     outcome_amount: nullable(inputAmount),
-    income_account: nonblank,
-    outcome_account: nonblank,
-    fields_in: record,
-    fields_out: record,
-    direction_fields: record,
-    user_fields: record,
-    extra_out: splitTransfer,
-    device_type: nonblank,
-    snapshot: model.snapshot,
+    income_account: account,
+    outcome_account: account,
+    fields_in: nullable(record),
+    fields_out: nullable(record),
+    direction_fields: nullable(record),
+    user_fields: nullable(record),
+    extra_out: nullable(splitTransfer),
+    device_type: nullable(boundedText(32, text)),
+    snapshot: nullable(model.snapshot),
 }
 
 const quoteRequest = requestShape({ amount: inputAmount }, pricingFields)
 const orderRequest = requestShape({ amount: inputAmount }, orderFields)
 const routeRequest = requestShape({}, routeFields)
+
+/**
+ * Check each identifier and the combination of both currency sides before
+ * signing a catalog lookup. Copy the validated fields so later edits to a
+ * form cannot change an in-flight query or its expected route ID.
+ */
+function routeQuery(input: RouteSelector): RouteSelector {
+    checked(input, routeRequest, 'Invalid route selector.')
+    selector(input)
+    return { ...input }
+}
 
 /**
  * Apply one order contract to structured and saved requests. Unknown keys
@@ -371,122 +410,52 @@ export class Catalog extends Resource {
     /**
      * Looks up operation details using a route ID or a complete source and destination pair.
      *
-     * Use a selector when the customer supplied currency codes or identifiers instead of a
-     * route number. Read the resolved route ID from the response before requesting its
-     * capabilities. An incomplete pair cannot identify a direction.
+     * A pair follows the customer's direction of exchange. Use the signed snapshot with
+     * the resolved route and refresh the terms after a change to either currency.
      *
      * @param query - A route ID or a complete source and destination currency selector.
      * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns Resolved route details with the concrete direction in `data.route`.
+     * @returns The resolved operation contract, including `data.route` and its signed `data.snapshot`.
      * @throws InputError - A selector must identify one route or both sides of a pair.
      * @throws ApiError - The selected currencies must resolve to an available direction.
      * @see `client.catalog.capabilities`
      */
-    async resolve(query: RouteSelector, options?: CallOptions): Promise<Reply<model.RouteDetails>> {
-        encodeJson(query)
-        if (!routeRequest(query)) {
-            throw new InputError('Invalid route selector.')
-        }
-        selector(query)
-        const route = selectedRoute(query)
+    async resolve(query: RouteSelector, options?: CallOptions): Promise<Reply<model.OperationContract>> {
+        const parameters = routeQuery(query)
+        const route = selectedRoute(parameters)
         const result = where(
-            model.isExchangeRouteDetail,
+            model.operationContract,
             (data) => route === undefined || data.route.id === route,
         )
-        return this.call(operations.catalogResolve, result, options, {
-            query: { ...query },
-        })
+        return this.call(operations.catalogResolve, result, options, { query: parameters })
     }
 
     /**
-     * Retrieves the operation contract and route details for a known direction ID.
-     *
-     * Use the published pricing choices and form definitions when constructing a draft.
-     * Preserve any returned snapshot with the direction it describes. Refresh stale terms
-     * before asking the customer to confirm them.
-     *
-     * @param route - Positive identifier of the selected direction.
-     * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns The route definition, operation settings and contract in the same reply.
-     * @throws ApiError - The requested route must still expose an active operation contract.
-     * @see `client.exchange.quote`
-     */
-    async details(route: number, options?: CallOptions): Promise<Reply<model.RouteDetails>> {
-        const result = where(model.isExchangeRouteDetail, (data) => data.route.id === route)
-        return this.call(operations.catalogDetails, result, options, {
-            path: { route: identifier(route) },
-        })
-    }
-
-    /**
-     * Reads the available actions, field definitions and upload rules for a route ID.
+     * Reads actions, field definitions and upload rules by route ID or ordered currency pair.
      *
      * Evaluate conditional requirements using answers from the same field group. Fields can
      * share keys across groups. Refresh the matrix when the form revision changes and run
      * preflight again before submission.
      *
-     * @param route - Positive identifier of the selected direction.
+     * @param query - A route ID, or a source and destination identified by currency code or ID.
      * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns The route matrix in `data.capabilities`, including available dynamic field groups.
+     * @returns The resolved route ID and available field groups in `data.capabilities`.
+     * @throws InputError - The selector is incomplete or identifies the route in more than one way.
      * @throws ApiError - The token must be able to read route capabilities or the route catalog.
+     * @see `client.catalog.resolve`
      * @see `client.exchange.preflight`
      */
     async capabilities(
-        route: number,
+        query: RouteSelector,
         options?: CallOptions,
     ): Promise<Reply<{ capabilities: model.RouteCapabilities }>> {
+        const parameters = routeQuery(query)
+        const route = selectedRoute(parameters)
         const result = where(
             model.isRouteCapabilitiesResult,
-            (data) => data.capabilities.route_id === route,
+            (data) => route === undefined || data.capabilities.route_id === route,
         )
-        return this.call(operations.catalogCapabilities, result, options, {
-            path: { route: identifier(route) },
-        })
-    }
-
-    /**
-     * Reads route details by the numeric IDs of the give and receive currencies.
-     *
-     * The order of the identifiers determines the direction. Use the route and contract
-     * returned for this pair rather than applying the reverse direction's rates or limits. A
-     * missing pair requires a new catalog selection.
-     *
-     * @param from - ID of the currency the customer gives.
-     * @param to - ID of the currency the customer receives.
-     * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns The contract and operation details for the resolved direction.
-     * @throws InputError - Both ordered currency IDs must be positive safe integers.
-     * @throws ApiError - The selected currency IDs must form an active pair in the requested direction.
-     * @see `client.catalog.resolve`
-     */
-    async pairDetails(from: number, to: number, options?: CallOptions): Promise<Reply<model.RouteDetails>> {
-        return this.call(operations.catalogPairDetails, model.isExchangeRouteDetail, options, {
-            path: { from: identifier(from), to: identifier(to) },
-        })
-    }
-
-    /**
-     * Resolves the operation matrix for an ordered pair of currency IDs.
-     *
-     * Use the returned route ID and field groups together when preparing a form. Check file
-     * restrictions and available actions again if the customer changes either side.
-     * Unsupported pairs can fail even when both currencies are listed.
-     *
-     * @param from - ID of the currency the customer gives.
-     * @param to - ID of the currency the customer receives.
-     * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns The selected pair's form and action matrix under `data.capabilities`.
-     * @throws ApiError - The server can reject a pair for which it has no applicable operation matrix.
-     * @see `client.catalog.pairDetails`
-     */
-    async pairCapabilities(
-        from: number,
-        to: number,
-        options?: CallOptions,
-    ): Promise<Reply<{ capabilities: model.RouteCapabilities }>> {
-        return this.call(operations.catalogPairCapabilities, model.isRouteCapabilitiesResult, options, {
-            path: { from: identifier(from), to: identifier(to) },
-        })
+        return this.call(operations.catalogCapabilities, result, options, { query: parameters })
     }
 }
 
@@ -559,12 +528,12 @@ export class Exchange extends Resource {
      * values.
      *
      * A successful response can still identify missing fields. External checks are deferred
-     * until creation. Inspect both eligibility flags and validation issues. Keep the reviewed
+     * until creation. Inspect the eligibility decision and validation issues. Keep the reviewed
      * inputs with the returned snapshot and repeat the check after edits. No order is created.
      *
      * @param input - Order draft with the unchanged snapshot from the matching quote.
      * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns A decision in `data.preflight`. Check `can_create_order` even when the promise resolves.
+     * @returns The decision in `data.preflight.allowed` and details of any missing or invalid fields.
      * @throws InputError - The supplied snapshot cannot belong to a different route.
      * @throws ApiError - An invalid or expired snapshot can require a new quote.
      * @see `client.exchange.submit`

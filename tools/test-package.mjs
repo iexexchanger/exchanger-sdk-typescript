@@ -135,6 +135,8 @@ try {
         assert.equal(serializePayout(payout), JSON.stringify(payout))
         assert.equal(isFieldRequired({ key: 'office', type: 'select', required: true }, {}), true)
         assert.equal(typeof client.history.pages, 'function')
+        assert.equal(typeof client.orders.find, 'function')
+        assert.equal(typeof client.orders.summary, 'function')
         assert.equal(typeof client.payments.attachReceipt, 'function')
         assert.equal(typeof client.payouts.preview, 'function')
     `
@@ -146,16 +148,31 @@ try {
         join(consumer, 'consumer.mts'),
         smoke +
             `
-        import type { OrderInput, QuoteInput, Order } from '@iexexchanger/exchanger-sdk'
-        const pricing: QuoteInput = { route_id: 1, amount: '10.50' }
+        import type { OperationContract, OrderInput, QuoteInput, Order, OrderSummary } from '@iexexchanger/exchanger-sdk'
+        const terms: OperationContract = (await client.catalog.resolve({ route_id: 1 })).data
+        const form = await client.catalog.capabilities({ from: 'USD', to: 'EUR' })
+        assert.equal(typeof form.data.capabilities.route_id, 'number')
+        const rate = terms.route.rate
+        const pricing: QuoteInput = {
+            route_id: terms.route.id,
+            amount: '10.50',
+            ...(rate?.selectable ? { type_rate: rate.default } : {}),
+        }
         const quote = await client.exchange.quote(pricing)
+        const fixed: string | undefined = quote.data.quote.rate.modes.fixed?.display
+        if (fixed !== undefined) assert.equal(typeof fixed, 'string')
         const input: OrderInput = { ...pricing, snapshot: quote.data.snapshot }
         const eligibility = await client.exchange.preflight(input)
-        const ready: boolean = eligibility.data.preflight.can_create_order
+        const ready: boolean = eligibility.data.preflight.allowed
         assert.equal(typeof ready, 'boolean')
         for await (const page of client.history.pages({pagination: 'cursor'}, {maxPages: 2})) {
             const item: Order | undefined = page.data[0]
             if (item) {
+                const full: Order = (await client.orders.find(item.public_id)).data
+                const summary: OrderSummary = (await client.orders.summary(item.public_id)).data
+                assert.equal(full.public_id, summary.order.public_id)
+                assert.equal(typeof full.status.key, 'string')
+                assert.equal(typeof summary.status.key, 'string')
                 const { data } = await client.payments.instructions(item.public_id)
                 const instructions = data.payment_instructions
                 if (instructions.mode === 'checkout' && instructions.details) {

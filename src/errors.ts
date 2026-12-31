@@ -60,7 +60,7 @@ export class ApiError extends ExchangerError {
     readonly status: number
     readonly #code: string
     readonly #localized: string
-    readonly #details: Readonly<Record<string, unknown>> | readonly [] | null
+    readonly #details: Readonly<Record<string, unknown>> | null
     readonly #meta: ResponseMeta
     readonly #headers: Headers
     readonly #raw: string
@@ -74,7 +74,7 @@ export class ApiError extends ExchangerError {
         status: number,
         code: string,
         localizedMessage: string,
-        details: Readonly<Record<string, unknown>> | readonly [] | null,
+        details: Readonly<Record<string, unknown>> | null,
         meta: ResponseMeta,
         headers: Headers,
         raw: string,
@@ -107,9 +107,9 @@ export class ApiError extends ExchangerError {
 
     /**
      * Structured rejection context such as field errors or quota information.
-     * Servers can represent an empty context with either null or an empty array.
+     * The server sends null when the rejection has no further context.
      */
-    get details(): Readonly<Record<string, unknown>> | readonly [] | null {
+    get details(): Readonly<Record<string, unknown>> | null {
         return this.#details
     }
 

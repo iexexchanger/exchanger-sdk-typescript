@@ -3,8 +3,7 @@ import { listen, respond, secret, token } from './support/http.js'
 import { isFieldRequired } from '../src/index.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isOrderPreflight } from '../src/models/exchange.js'
-import { isExchangeRouteDetail, isRouteCapabilitiesResult } from '../src/models/exchange.js'
+import { isOrderPreflight, isRouteCapabilitiesResult, quoteResult, route } from '../src/models/exchange.js'
 
 /**
  * The smallest route snapshot that satisfies the published stable fields.
@@ -72,7 +71,6 @@ function preflight() {
     const route = { id: 17, status: 1, is_enabled: true }
     return {
         allowed: true,
-        can_create_order: true,
         missing_fields: [],
         validation_errors: {},
         validation_issues: [],
@@ -82,15 +80,116 @@ function preflight() {
             selector_fees: { mode: 'single', options: [] },
             amounts: { give: '10', receive: '12.5' },
             components: [],
-            rate: { display: '1.25', value: '1.25' },
+            rate: { display: '1.25', value: '1.25', modes: {} },
             promo: { applied: false, base_receive_amount: '12.5' },
-            task_payload: {},
+            adjustments: { selected_fees: [{ id: 7, scope: 'common' }] },
         },
         operation_contract: operationContract(),
         requirements: requirements(),
         snapshot: snapshot(),
     }
 }
+
+test('route rates carry their default and both named options or an empty object', () => {
+    const direction = operationContract().route
+    const fixed = { fee: '+10%', is_displayed: true }
+    const floating = { fee: null, is_displayed: false }
+    const rate = { selectable: true, default: 'floating', course: null, modes: { fixed, floating } }
+    assert.ok(route({ ...direction, rate }))
+    assert.ok(route({ ...direction, rate: { ...rate, selectable: false, course: '1.25', modes: {} } }))
+    for (const key of ['selectable', 'default', 'course', 'modes']) {
+        const partial = { ...rate }
+        Reflect.deleteProperty(partial, key)
+        assert.equal(route({ ...direction, rate: partial }), false)
+    }
+    for (const invalid of [
+        { selectable: 1 },
+        { selectable: false },
+        { modes: {} },
+        { default: '0' },
+        { default: 1 },
+        { course: 1.25 },
+        { modes: [] },
+        { modes: { fixed } },
+        { modes: { fixed, floating, other: {} } },
+        { modes: { fixed: { fee: 10, is_displayed: true }, floating } },
+        { modes: { fixed, floating: { fee: '-2%', is_displayed: 1 } } },
+    ]) {
+        assert.equal(route({ ...direction, rate: { ...rate, ...invalid } }), false)
+    }
+})
+
+test('quote and base rates accept only complete named mode maps with string values', () => {
+    const { quote, snapshot } = preflight()
+    const fixed = { value: '1.25', display: '1.25' }
+    const floating = { value: '1.12', display: '1.12' }
+    for (const key of ['rate', 'base_rate']) {
+        const priced = { ...quote, [key]: { modes: { fixed, floating }, selected: 'fixed' } }
+        assert.ok(quoteResult({ quote: priced, snapshot }))
+        const unavailable = { ...quote, [key]: { modes: {}, selected: null } }
+        assert.ok(quoteResult({ quote: unavailable, snapshot }))
+        for (const rate of [
+            { value: '1.25', display: '1.25' },
+            { modes: [] },
+            { modes: { fixed } },
+            { modes: { 0: fixed, 1: floating } },
+            { modes: { fixed, floating, other: fixed } },
+            { modes: { fixed: { value: 1, display: '1' }, floating } },
+            { modes: { fixed, floating: { value: '1', display: null } } },
+            { modes: { fixed, floating }, selected: 1 },
+        ]) {
+            assert.equal(quoteResult({ quote: { ...quote, [key]: rate }, snapshot }), false)
+        }
+    }
+})
+
+test('capabilities and operation terms expose the same typed rate choices', () => {
+    const { capabilities: current } = capabilities()
+    const mode = { fee: null, is_displayed: false }
+    const modes = { fixed: mode, floating: { ...mode, fee: '-2%' } }
+    const rate = { ...current.rate, selectable: true, default: 'fixed', modes }
+    const accepts = (choice: unknown) =>
+        isRouteCapabilitiesResult({ capabilities: { ...current, rate: choice } })
+    assert.ok(accepts(rate))
+    assert.ok(accepts({ ...rate, selectable: false, modes: {} }))
+    for (const invalid of [
+        { default: '1' },
+        { selectable: 1 },
+        { selectable: false },
+        { modes: [] },
+        { modes: {} },
+        { modes: { fixed: mode } },
+        { modes: { fixed: mode, floating: { fee: null } } },
+    ]) {
+        assert.equal(accepts({ ...rate, ...invalid }), false)
+    }
+    const draft = preflight()
+    const contract = draft.operation_contract.contract
+    for (const description of [null, 'Rate terms']) {
+        Object.assign(contract, { rate: { description, selector_fees: draft.quote.selector_fees } })
+        assert.ok(isOrderPreflight(draft))
+    }
+    Object.assign(contract, { rate: { description: 1, selector_fees: draft.quote.selector_fees } })
+    assert.equal(isOrderPreflight(draft), false)
+})
+
+test('a quote reports calculated checkbox fees as a list', () => {
+    const draft = preflight()
+    Object.assign(draft.quote.adjustments, { checkbox_fees: [{ amount: '0.001' }] })
+    assert.ok(isOrderPreflight(draft))
+    Object.assign(draft.quote.adjustments, { checkbox_fees: {} })
+    assert.equal(isOrderPreflight(draft), false)
+})
+
+test('capability rate descriptions are optional and independent from the fee selector', () => {
+    const { capabilities: current } = capabilities()
+    for (const description of [null, 'A fixed quote expires after five minutes.']) {
+        const rate = { ...current.rate, description }
+        assert.ok(isRouteCapabilitiesResult({ capabilities: { ...current, rate } }))
+    }
+    const rate = { ...current.rate, description: false }
+    assert.equal(isRouteCapabilitiesResult({ capabilities: { ...current, rate } }), false)
+})
 
 test('capability selector descriptions are required even when their values are null', () => {
     const valid = capabilities()
@@ -116,6 +215,25 @@ test('capability selector descriptions are required even when their values are n
     assert.equal(isRouteCapabilitiesResult(invalidPolicy), false)
 })
 
+test('preflight exposes one decision and keeps available fees separate from selected fees', () => {
+    const draft = preflight()
+    assert.equal(isOrderPreflight(draft), true)
+    assert.equal(isOrderPreflight({ ...draft, allowed: false }), true)
+    assert.equal(isOrderPreflight({ ...draft, allowed: 'true' }), false)
+
+    const missingDecision = preflight()
+    Reflect.deleteProperty(missingDecision, 'allowed')
+    assert.equal(isOrderPreflight(missingDecision), false)
+
+    const missingOptions = preflight()
+    Reflect.deleteProperty(missingOptions.quote, 'selector_fees')
+    assert.equal(isOrderPreflight(missingOptions), false)
+
+    const invalidSelection = preflight()
+    Object.assign(invalidSelection.quote.adjustments, { selected_fees: [{ id: '7', scope: 'common' }] })
+    assert.equal(isOrderPreflight(invalidSelection), false)
+})
+
 test('preflight validates nested operation and verification contracts', () => {
     const valid = preflight()
     assert.equal(isOrderPreflight(valid), true)
@@ -133,11 +251,61 @@ test('preflight validates nested operation and verification contracts', () => {
     assert.equal(isOrderPreflight(otherRoute), false)
 })
 
-test('route details validate an attached operation contract without requiring it', () => {
-    const valid = { route: operationContract().route, operation: {}, contract: {} }
-    assert.equal(isExchangeRouteDetail(valid), true)
-    assert.equal(isExchangeRouteDetail({ ...valid, operation_contract: {} }), false)
-    assert.equal(isExchangeRouteDetail({ ...valid, operation_contract: operationContract() }), true)
+test('route terms and capabilities use the same ID or ordered currency query', async (t) => {
+    const paths: string[] = []
+    const origin = await listen(t, (request, response) => {
+        const path = request.url ?? ''
+        paths.push(path)
+        respond(response, path.includes('/capabilities?') ? capabilities() : operationContract())
+    })
+    const { catalog } = new Exchanger({
+        origin,
+        allowInsecureLoopback: true,
+        credentials: { token, secret },
+    })
+
+    for (const { query, expected } of [
+        { query: { route_id: 17 }, expected: 'route_id=17' },
+        {
+            query: { from_currency_id: 1, to_currency_id: 2 },
+            expected: 'from_currency_id=1&to_currency_id=2',
+        },
+        { query: { from: '007', to: 'EUR' }, expected: 'from=007&to=EUR' },
+        { query: { from: 'USD', to_currency_id: 2 }, expected: 'from=USD&to_currency_id=2' },
+    ]) {
+        const terms = await catalog.resolve(query)
+        const form = await catalog.capabilities(query)
+        assert.equal(form.data.capabilities.route_id, terms.data.route.id)
+        assert.deepEqual(paths.splice(0), [
+            '/api/v3/private/exchange/routes/details?' + expected,
+            '/api/v3/private/exchange/routes/capabilities?' + expected,
+        ])
+    }
+})
+
+test('resolve returns one versioned contract with a matching snapshot', async (t) => {
+    const contract = operationContract()
+    const partial = { route: contract.route, operation: {}, contract: {} }
+    const invalidSnapshot = { ...contract, snapshot: { ...contract.snapshot, route_id: 18 } }
+    let result: unknown = contract
+    const origin = await listen(t, (_request, response) => respond(response, result))
+    const { catalog } = new Exchanger({
+        origin,
+        allowInsecureLoopback: true,
+        credentials: { token, secret },
+    })
+    for (const lookup of [
+        () => catalog.resolve({ route_id: 17 }),
+        () => catalog.resolve({ from_currency_id: 1, to_currency_id: 2 }),
+    ]) {
+        result = contract
+        const reply = await lookup()
+        assert.deepEqual(reply.data, contract)
+        for (const invalid of [partial, { ...partial, snapshot: contract.snapshot }, invalidSnapshot]) {
+            result = invalid
+            await assert.rejects(lookup(), ProtocolError)
+        }
+    }
 })
 
 test('dynamic field choices preserve exact codes in capabilities and contracts', () => {
@@ -281,16 +449,7 @@ test('route reads and pricing reject valid responses for another requested direc
             event_id: 'event',
         },
     }
-    const replies = [
-        details,
-        details,
-        capabilities(),
-        offer,
-        { preflight: review },
-        simulation,
-        offer,
-        offer,
-    ]
+    const replies = [details, capabilities(), offer, { preflight: review }, simulation, offer, offer]
     const origin = await listen(t, (_request, response) => respond(response, replies.shift()))
     const { exchange, catalog } = new Exchanger({
         origin,
@@ -298,8 +457,7 @@ test('route reads and pricing reject valid responses for another requested direc
         credentials: { token, secret },
     })
     await assert.rejects(catalog.resolve({ route_id: 18 }), ProtocolError)
-    await assert.rejects(catalog.details(18), ProtocolError)
-    await assert.rejects(catalog.capabilities(18), ProtocolError)
+    await assert.rejects(catalog.capabilities({ route_id: 18 }), ProtocolError)
     await assert.rejects(exchange.quote({ route_id: 18, amount: '10' }), ProtocolError)
     await assert.rejects(exchange.preflight({ route_id: 18, amount: '10' }), ProtocolError)
     await assert.rejects(exchange.simulate({ route_id: 18, amount: '10' }), ProtocolError)

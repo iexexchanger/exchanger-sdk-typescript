@@ -51,8 +51,8 @@ export function shape<R extends Fields, O extends Fields = Record<never, never>>
 }
 
 /**
- * Accept only declared keys on fixed request objects. The server may ignore
- * obsolete parameters silently, so reject them before signing the request.
+ * Validate every key in a fixed request object before signing. Typed inputs
+ * and previously saved JSON documents must follow the same field contract.
  * Dynamic form maps and response extensions use their own open validators.
  */
 export function requestShape<R extends Fields, O extends Fields = Record<never, never>>(
@@ -156,6 +156,16 @@ export function uuid(value: unknown): value is string {
  */
 export function nonblank(value: unknown): value is string {
     return text(value) && value.trim().length > 0
+}
+
+/**
+ * Count Unicode code points without allocating an array of every character.
+ * The limit comes from the static API schema. Pass text for fields that also
+ * accept an empty string. Validation never shortens the caller's saved bytes.
+ */
+export function boundedText(limit: number, check: Guard<string> = nonblank): Guard<string> {
+    const pattern = new RegExp('^.{0,' + limit + '}$', 'su')
+    return where(check, (value) => pattern.test(value))
 }
 
 /**

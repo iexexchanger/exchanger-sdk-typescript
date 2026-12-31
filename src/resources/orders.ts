@@ -78,49 +78,12 @@ export class Orders extends Resource {
      *
      * @param order - Database ID, public order number or tracking reference.
      * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns An order directly in `data`, including the customer's amounts and payment state.
+     * @returns The full order in `data`, including `data.status`, amounts and payment details.
      * @throws ApiError - The reference must identify an order accessible to the current client.
      * @see `client.orders.summary`
      */
     find(order: Reference, options?: CallOptions): Promise<Reply<model.Order>> {
         return this.call(operations.ordersFind, model.isOrder, options, { path: { order } })
-    }
-
-    /**
-     * Requests cancellation of the identified exchange using the HTTP DELETE operation.
-     *
-     * The result describes the order after the cancellation request. Its history remains
-     * relevant. Check the current actions before attempting a transition. If the response is
-     * lost, read the order before sending another cancellation.
-     *
-     * @param order - Database ID, public order number or tracking reference.
-     * @param options - Optional operation key, abort signal, response locale and correlation ID.
-     * @returns The order returned after the DELETE action under `data.order`.
-     * @throws ApiError - The server can reject cancellation after the order advances.
-     * @see `client.orders.actions`
-     */
-    cancelByDelete(order: Reference, options?: WriteOptions): Promise<Reply<{ order: model.Order }>> {
-        return this.write(operations.ordersCancelByDelete, model.orderResult, options, { path: { order } })
-    }
-
-    /**
-     * Reads the order and its current status together for a supplied order reference.
-     *
-     * Use the returned status key and finality flag to decide whether to continue polling. A
-     * customer declaration and a provider confirmation are distinct signals. Read payment
-     * progress when a settlement decision matters.
-     *
-     * @param order - Database ID, public order number or tracking reference.
-     * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns A consistent pair of `data.status` and `data.order` from one request.
-     * @throws ApiError - The order must remain visible to the current token.
-     * @see `client.payments.status`
-     */
-    status(
-        order: Reference,
-        options?: CallOptions,
-    ): Promise<Reply<{ status: model.OrderState; order: model.Order }>> {
-        return this.call(operations.ordersStatus, model.statusResult, options, { path: { order } })
     }
 
     /**
@@ -193,7 +156,7 @@ export class Orders extends Resource {
      *
      * @param order - Database ID, public order number or tracking reference.
      * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns The compact state, public references and available update time.
+     * @returns The current `data.status`, references in `data.order` and the last update time.
      * @throws ApiError - Loss of access to the order must stop polling.
      * @see `client.orders.find`
      */
@@ -203,9 +166,9 @@ export class Orders extends Resource {
 }
 
 /**
- * `client.history` provides order searches, status dictionaries and point lookups for imports.
- * The public dictionary is available before sign-in. Order records are always scoped to the
- * authenticated client.
+ * `client.history` provides order searches and status dictionaries. The public dictionary
+ * is available before sign-in. Order searches only return records visible to the current
+ * account. Use `client.orders.find` to refresh a single imported order.
  *
  * Use list for a single response or consume pages with for await. Each traversal has its own
  * continuation and request budget, so independent imports can reuse the same client.
@@ -309,24 +272,6 @@ export class History extends Resource {
     pages(query: ListQuery<OrderFilter>, options: PageOptions) {
         return pages(query, options, (next, control) => this.list(next, control))
     }
-
-    /**
-     * Retrieves one order from the authenticated history using an ID, public number or
-     * tracking reference.
-     *
-     * Use this lookup to reconcile an imported row with the latest server record. If the
-     * account cannot access the order, no substitute row is returned. Keep customer details
-     * out of import logs.
-     *
-     * @param order - Database ID, public order number or tracking reference.
-     * @param options - Abort signal, locale and correlation ID for this request.
-     * @returns The matching historical order directly in `data`.
-     * @throws ApiError - A private record outside the account's order history cannot be retrieved.
-     * @see `client.orders.find`
-     */
-    get(order: Reference, options?: CallOptions): Promise<Reply<model.Order>> {
-        return this.call(operations.historyGet, model.isOrder, options, { path: { order } })
-    }
 }
 
 /**
@@ -393,7 +338,7 @@ export class Payments extends Resource {
      * @param options - Abort signal, locale and correlation ID for this request.
      * @returns The order reference and provider progress, including `data.payment.provider_confirmed`.
      * @throws ApiError - The integration needs permission to read payment instructions for this order.
-     * @see `client.orders.status`
+     * @see `client.orders.summary`
      */
     status(order: Reference, options?: CallOptions): Promise<Reply<model.PaymentStatus>> {
         return this.call(operations.paymentsStatus, model.isOrderPaymentStatus, options, {

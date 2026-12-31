@@ -53,7 +53,7 @@ const metadata = shape(
 )
 
 const envelope = shape({ state: oneOf(0, 1), message: text, meta: metadata })
-const rejection = shape({ code: nonblank }, { details: nullable(either(record, emptyList)) })
+const rejection = shape({ code: nonblank, details: nullable(record) })
 
 /**
  * Keep nested customer data out of logs even when consumers extract a single
@@ -107,7 +107,7 @@ export function decodeResponse<T>(
         ) {
             throw new ProtocolError('Invalid API error envelope.')
         }
-        const details = payload.error.details ?? null
+        const details = payload.error.details
         protect(details)
         throw new ApiError(status, payload.error.code, payload.message, details, meta, headers, raw)
     }

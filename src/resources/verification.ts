@@ -12,7 +12,9 @@ import {
     requestShape,
     record,
     positive,
-    nonblank,
+    boundedText,
+    nullable,
+    text,
     list,
     oneOf,
     where,
@@ -29,26 +31,39 @@ import type { FieldValues } from './exchange.js'
  * Resolve the checkout policy for an order, a route or a complete payment pair.
  * Use identityForm for the authenticated account's own verification policy.
  */
-export type VerificationQuery = {
-    readonly order?: Reference
-    readonly route_id?: number
-    readonly income_payment_system?: number
-    readonly outcome_payment_system?: number
-} & (
-    | { readonly order: Reference }
-    | { readonly route_id: number }
-    | { readonly income_payment_system: number; readonly outcome_payment_system: number }
-)
+export type VerificationQuery =
+    | {
+          readonly order: Reference
+          readonly route_id?: never
+          readonly income_payment_system?: never
+          readonly outcome_payment_system?: never
+      }
+    | {
+          readonly order?: never
+          readonly route_id: number
+          readonly income_payment_system?: never
+          readonly outcome_payment_system?: never
+      }
+    | {
+          readonly order?: never
+          readonly route_id?: never
+          readonly income_payment_system: number
+          readonly outcome_payment_system: number
+      }
 
 /**
- * Answers and committed upload intents keyed by the identity form's field names.
- * Use up to thirty published document fields and ten uploads per field.
- * Each upload UUID may occur only once across the entire submission.
+ * Upload UUIDs grouped by the exact document keys from the published form.
+ * Each of the thirty possible groups holds at most ten unique documents.
  */
-export interface IdentityInput {
-    readonly fields: FieldValues
-    readonly file_intents_by_field?: Readonly<Record<string, readonly string[]>>
-}
+type IdentityDocuments = Readonly<Record<string, readonly string[]>>
+
+/**
+ * Supply at least one answer or document field. A document-only form can omit
+ * the answer map. Upload UUIDs must be unique across the entire submission.
+ */
+export type IdentityInput =
+    | { readonly fields: FieldValues; readonly file_intents_by_field?: IdentityDocuments }
+    | { readonly fields?: FieldValues; readonly file_intents_by_field: IdentityDocuments }
 
 /**
  * A card photo and optional supporting images. Use committed intent IDs only.
@@ -56,33 +71,42 @@ export interface IdentityInput {
  * five additional photos, all distinct from each other and the primary photo.
  * The returned card policy can impose a smaller limit.
  */
-export interface CardInput {
+export interface CardEvidence {
     readonly card_number: string
     readonly file_intent: string
     readonly additional_file_intents?: readonly string[]
-    readonly name?: string
-    readonly currency_id?: number
-    readonly order?: Reference
+    readonly name?: string | null
+    readonly currency_id?: number | null
+    readonly order?: Reference | null
 }
+
+/**
+ * Standalone verification needs the order that determines the source currency
+ * or a currency ID for account-level checks. An order takes precedence when
+ * both are present. Checkout submissions already carry the order in the URL.
+ */
+export type CardInput = CardEvidence & ({ readonly order: Reference } | { readonly currency_id: number })
 
 /**
  * Submit one or both verification records for an existing order.
  * The server can return a separate review status for each supplied record.
  */
 export type VerificationInput =
-    { identity: IdentityInput; card?: CardInput } | { identity?: IdentityInput; card: CardInput }
+    { identity: IdentityInput; card?: CardEvidence } | { identity?: IdentityInput; card: CardEvidence }
 
 /**
  * Request an upload reservation, optionally constrained to a field and file limits.
- * A successful reservation yields an intent UUID for the subsequent file commit.
+ * An order binding requires its nonblank resource_id. Supply at least 1,024
+ * bytes when requesting a limit. Null restrictions use the server defaults.
+ * Only the returned limits govern the commit.
  */
 export interface IntentInput {
     readonly purpose: 'identity_verification' | 'card_verification'
-    readonly resource_type?: string
-    readonly resource_id?: string
-    readonly field_key?: string
-    readonly allowed_extensions?: readonly string[]
-    readonly max_bytes?: number
+    readonly resource_type?: string | null
+    readonly resource_id?: string | null
+    readonly field_key?: string | null
+    readonly allowed_extensions?: readonly string[] | null
+    readonly max_bytes?: number | null
 }
 
 /**
@@ -105,17 +129,33 @@ const documentGroups = where(dictionary(documents), (fields) => {
     return groups.length <= 30 && distinctUploads(groups.flat())
 })
 const identityGuard = where(
-    requestShape({ fields: record }, { file_intents_by_field: documentGroups }),
-    (value) => Object.keys(value.fields).length <= 80,
+    requestShape({}, { fields: record, file_intents_by_field: documentGroups }),
+    (value) => {
+        const answers = Object.keys(value.fields ?? {}).length
+        return answers <= 80 && (answers > 0 || Object.keys(value.file_intents_by_field ?? {}).length > 0)
+    },
 )
-const orderReference = either(nonblank, positive)
+const orderReference = either(boundedText(128), positive)
+const intentGuard = where(
+    requestShape(
+        { purpose: oneOf('identity_verification', 'card_verification') },
+        {
+            resource_type: nullable(boundedText(64)),
+            resource_id: nullable(boundedText(128)),
+            field_key: nullable(boundedText(128)),
+            allowed_extensions: nullable(list(boundedText(16))),
+            max_bytes: nullable(where(positive, (value) => value >= 1024)),
+        },
+    ),
+    ({ resource_type, resource_id }) => resource_type?.trim() !== 'order' || resource_id != null,
+)
 const cardGuard = where(
     requestShape(
-        { card_number: nonblank, file_intent: uuid },
+        { card_number: boundedText(255), file_intent: uuid },
         {
-            order: orderReference,
-            name: nonblank,
-            currency_id: positive,
+            order: nullable(orderReference),
+            name: nullable(boundedText(255, text)),
+            currency_id: nullable(positive),
             additional_file_intents: where(list(uuid), (items) => items.length <= 5),
         },
     ),
@@ -127,11 +167,11 @@ const cardGuard = where(
  * Normalize numeric order references only after screening the entire card input.
  * The original caller object remains unchanged for reuse or durable storage.
  */
-function cardBody(input: CardInput): CardInput {
+function cardBody(input: CardEvidence): CardEvidence {
     checked(input, cardGuard, 'Invalid card submission.')
     return {
         ...input,
-        ...(input.order === undefined ? {} : { order: reference(input.order) }),
+        ...(typeof input.order === 'number' ? { order: reference(input.order) } : {}),
     }
 }
 
@@ -210,7 +250,7 @@ export class Verification extends Resource {
      * @param query - An order, a route ID or both payment system identifiers.
      * @param options - Abort signal, locale and correlation ID for this request.
      * @returns The selected route or order policy under `data.requirements`.
-     * @throws InputError - An empty or incomplete selection cannot resolve a checkout policy.
+     * @throws InputError - Select exactly one order, route or complete payment system pair.
      * @throws ApiError - Looking up a particular order requires verification-read access.
      * @see `client.verification.forOrder`
      */
@@ -220,26 +260,17 @@ export class Verification extends Resource {
     ): Promise<Reply<{ requirements: model.VerificationRequirements }>> {
         checked(
             query,
-            requestShape(
-                {},
-                {
-                    order: orderReference,
-                    route_id: positive,
-                    income_payment_system: positive,
-                    outcome_payment_system: positive,
-                },
+            either(
+                requestShape({ order: orderReference }),
+                either(
+                    requestShape({ route_id: positive }),
+                    requestShape({ income_payment_system: positive, outcome_payment_system: positive }),
+                ),
             ),
-            'Invalid verification query.',
+            'Select one order, one route or a complete payment system pair.',
         )
-        if (
-            query.order === undefined &&
-            query.route_id === undefined &&
-            (query.income_payment_system === undefined || query.outcome_payment_system === undefined)
-        ) {
-            throw new InputError('Provide an order, a route or both payment systems.')
-        }
         const order = query.order === undefined ? undefined : reference(query.order)
-        if (order !== undefined && (order.trim() === '0' || !/^.{1,128}$/su.test(order))) {
+        if (order?.trim() === '0') {
             throw new InputError('Provide a nonzero order reference of at most 128 characters.')
         }
         const parameters = { ...query, ...(order === undefined ? {} : { order }) }
@@ -352,7 +383,7 @@ export class Verification extends Resource {
      * Creates a card or account verification using the primary committed photo and any allowed
      * additional photos.
      *
-     * Supply a number and the context requested by the current rules. The result includes a
+     * Supply an order reference or a currency ID with the number. The result includes a
      * masked value and review state. If submission times out, check the order's current
      * requirements before uploading the same evidence again.
      *
@@ -360,6 +391,7 @@ export class Verification extends Resource {
      *     installation.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The card check in `data.verification` with its masked number and current status.
+     * @throws InputError - A standalone check requires an order reference or a currency ID.
      * @throws ApiError - The server can reject an invalid photo reference or unsupported additional
      *     evidence.
      * @see `client.verification.cardActions`
@@ -368,9 +400,11 @@ export class Verification extends Resource {
         input: CardInput,
         options?: WriteOptions,
     ): Promise<Reply<{ verification: model.CardVerification }>> {
-        return this.write(operations.verificationSubmitCard, model.hasCardVerification, options, {
-            body: cardBody(input),
-        })
+        const body = cardBody(input)
+        if (body.order == null && body.currency_id == null) {
+            throw new InputError('Provide an order reference or currency ID for a standalone card check.')
+        }
+        return this.write(operations.verificationSubmitCard, model.hasCardVerification, options, { body })
     }
 
     /**
@@ -437,6 +471,7 @@ export class Files extends Resource {
      * @param input - Verification purpose, optional resource binding and requested file restrictions.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The reserved slot in `data.upload_intent`. Use its UUID in `commit`.
+     * @throws InputError - An upload for an order requires a nonblank resource ID.
      * @throws ApiError - The server may reject a purpose or restriction that does not match the target
      *     field.
      * @see `client.files.commit`
@@ -445,20 +480,7 @@ export class Files extends Resource {
         input: IntentInput,
         options?: WriteOptions,
     ): Promise<Reply<{ upload_intent: model.UploadIntent }>> {
-        const body = checked(
-            input,
-            requestShape(
-                { purpose: oneOf('identity_verification', 'card_verification') },
-                {
-                    resource_type: nonblank,
-                    resource_id: nonblank,
-                    field_key: nonblank,
-                    allowed_extensions: list(nonblank),
-                    max_bytes: positive,
-                },
-            ),
-            'Invalid upload intent.',
-        )
+        const body = checked(input, intentGuard, 'Invalid upload intent.')
         const purpose = body.purpose
         const result = where(
             model.hasUploadIntent,

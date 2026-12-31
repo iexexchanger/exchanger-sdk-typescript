@@ -20,7 +20,7 @@ await run(async () => {
     }
 
     const { catalog } = connect('signed')
-    const route = await catalog.capabilities(routeId())
+    const route = await catalog.capabilities({ route_id: routeId() })
     const incoming = route.data.capabilities.dynamic_fields?.fields_in ?? []
 
     return {

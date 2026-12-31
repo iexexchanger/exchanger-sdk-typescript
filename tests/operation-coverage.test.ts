@@ -55,6 +55,7 @@ function sample(endpoint: Endpoint, binding: Binding): unknown[] {
         case 'account.review':
             return [{ name: 'Fixture', text: 'Synthetic review', tracking_id: 'sdk-test' }]
         case 'catalog.resolve':
+        case 'catalog.capabilities':
         case 'verification.requirements':
             return [{ route_id: 101 }]
         case 'exchange.quote':
@@ -77,11 +78,17 @@ function sample(endpoint: Endpoint, binding: Binding): unknown[] {
         case 'files.commit':
             return [...path, file]
         case 'verification.submitIdentity':
-            return [{ fields: {} }]
+            return [{ fields: { full_name: 'Synthetic' } }]
         case 'verification.submitCard':
-            return [{ card_number: 'synthetic-card', file_intent: '70df4c90-2e0c-4f51-bf22-675fb00c6210' }]
+            return [
+                {
+                    currency_id: 101,
+                    card_number: 'synthetic-card',
+                    file_intent: '70df4c90-2e0c-4f51-bf22-675fb00c6210',
+                },
+            ]
         case 'verification.submit':
-            return [...path, { identity: { fields: {} } }]
+            return [...path, { identity: { fields: { full_name: 'Synthetic' } } }]
         case 'subscriptions.subscribe':
             return [{ name: 'Fixture', url: 'https://receiver.example/hook', events: ['api.test'] }]
         case 'subscriptions.update':

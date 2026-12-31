@@ -6,13 +6,13 @@ Use Public API v3 from a Node.js service. Quote an exchange, validate an order, 
 
 ## Install
 
+This checkout targets **OpenAPI 5.0.0** at `/api/v3`. To try the changes before release, run the examples from this checkout against a server with the same contract. The installation command below selects the published release. Check the [changelog](CHANGELOG.md) for differences.
+
 Use Node.js 24 or newer with ES modules. Install the compiled package from the [GitHub release](https://github.com/iexexchanger/exchanger-sdk-typescript/releases/tag/v0.2.1) and keep signing credentials on the server.
 
 ```sh
 npm install https://github.com/iexexchanger/exchanger-sdk-typescript/releases/download/v0.2.1/iexexchanger-exchanger-sdk-0.2.1.tgz
 ```
-
-The installation command targets the published release. The [changelog](CHANGELOG.md) lists changes on `main` that are pending release.
 
 ## Check your connection
 
@@ -47,19 +47,37 @@ const offer = await client.exchange.quote(pricing)
 
 console.log('Customer receives', offer.data.quote.amounts.receive)
 
-const order = { ...pricing, snapshot: offer.data.snapshot }
-const review = await client.exchange.preflight(order)
-const { can_create_order, missing_fields } = review.data.preflight
+const draft = { ...pricing, snapshot: offer.data.snapshot }
+const review = await client.exchange.preflight(draft)
+const { allowed, missing_fields, validation_issues, snapshot } = review.data.preflight
 
-if (can_create_order) {
+if (allowed) {
+    const order = { ...draft, snapshot }
     const body = serializeOrder(order)
     console.log('Ready for customer approval', Buffer.byteLength(body), 'bytes')
 } else {
     console.log('Missing fields', missing_fields.map(item => item.field))
+    console.log('Validation codes', validation_issues.map(item => item.code))
 }
 ```
 
-Preflight checks the proposed order without creating it. Use `await client.catalog.capabilities(17)` to discover required fields and uploads. Repeat preflight after completing the form.
+Use `client.catalog.resolve({ route_id: 17 })` to read the operation contract. Its `data` contains the route, form settings and a matching snapshot. Pass the same selector to `client.catalog.capabilities({ route_id: 17 })` for available actions, required fields and upload rules.
+
+Both methods can also look up a direction by currency pair. Choose a code or a currency ID for each side.
+
+```ts
+const pair = { from: 'USD', to: 'EUR' }
+const terms = await client.catalog.resolve(pair)
+const route = terms.data.route
+const form = await client.catalog.capabilities({ route_id: route.id })
+console.log('Route', route.id, 'Fields', form.data.capabilities.fields.length)
+```
+
+When `route.rate?.selectable` is true, initialize the choice with `route.rate.default`. Pass the customer's selection as `type_rate: 'fixed'` or `type_rate: 'floating'` throughout checkout. Omit the field or pass `null` to use the installation's default.
+
+Read available fee options from `offer.data.quote.selector_fees` and applied choices from `offer.data.quote.adjustments?.selected_fees`.
+
+Preflight checks the proposed order without creating it. Repeat the check after any edits. An `allowed` decision covers local checks. External checks run at submission.
 
 ## Submit and track an order
 
@@ -77,7 +95,9 @@ async function readOrderState(client: Exchanger, publicId: string): Promise<stri
 }
 ```
 
-If submission times out, [retry with the same bytes and key](docs/workflows.md#recover-a-write-after-a-timeout). Once you have the public ID, use it for subsequent reads. See the runnable examples for [submission](https://github.com/iexexchanger/exchanger-sdk-typescript/blob/main/examples/08-create-order.ts) and [tracking](https://github.com/iexexchanger/exchanger-sdk-typescript/blob/main/examples/05-order-status.ts).
+Use `client.orders.summary(publicId)` to poll the current state. For a detail page, `client.orders.find(publicId)` returns the full order with `data.amounts`, `data.payment` and `data.status` in one call.
+
+If submission times out, [retry with the same bytes and key](docs/workflows.md#recover-a-write-after-a-timeout). See the runnable examples for [submission](https://github.com/iexexchanger/exchanger-sdk-typescript/blob/main/examples/08-create-order.ts) and [tracking](https://github.com/iexexchanger/exchanger-sdk-typescript/blob/main/examples/05-order-status.ts).
 
 ## Read order history
 

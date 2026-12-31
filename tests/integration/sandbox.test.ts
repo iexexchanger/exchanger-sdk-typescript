@@ -152,9 +152,12 @@ test(
             assert.equal(profile.data.id, credentials.owner_id)
 
             const routes = await client.catalog.routes({ per_page: 1, sort: '-id' })
-            const capabilities = await client.catalog.capabilities(credentials.route_id)
+            const lookup = { route_id: credentials.route_id }
+            const terms = await client.catalog.resolve(lookup)
+            const capabilities = await client.catalog.capabilities(lookup)
             const route = await client.catalog.route(credentials.route_id)
             assert.equal(routes.meta.pagination?.per_page, 1)
+            assert.equal(terms.data.route.id, credentials.route_id)
             assert.equal(capabilities.data.capabilities.route_id, credentials.route_id)
             assert.ok(route.data.from && route.data.to)
             references.fromCurrencyId = route.data.from.id
@@ -188,7 +191,7 @@ test(
                 snapshot: quote.data.snapshot,
             }
             const preflight = await client.exchange.preflight(orderInput)
-            assert.equal(preflight.data.preflight.can_create_order, true)
+            assert.equal(preflight.data.preflight.allowed, true)
             assert.equal(preflight.data.preflight.snapshot.route_id, credentials.route_id)
             assert.equal(preflight.data.preflight.quote.amounts.receive, '12.5')
 
@@ -208,11 +211,14 @@ test(
             assert.equal(original.data.order.amounts.receive, quote.data.quote.amounts.receive)
             const order = original.data.order.tracking_id
             assert.ok(order)
-            assert.equal((await client.orders.find(order)).data.id, original.data.order.id)
-            assert.equal(
-                (await client.orders.summary(order)).data.order.public_id,
-                original.data.order.public_id,
-            )
+            const full = await client.orders.find(order)
+            assert.equal(full.data.id, original.data.order.id)
+            assert.equal(full.data.amounts.receive, quote.data.quote.amounts.receive)
+            assert.ok(full.data.status.key)
+            const summary = await client.orders.summary(order)
+            assert.equal(summary.data.order.public_id, full.data.public_id)
+            assert.equal(summary.data.status.key, full.data.status.key)
+            assert.equal('amounts' in summary.data.order, false)
 
             const receiptFile = sandboxUpload(
                 scenario.receiptFile,
@@ -256,33 +262,33 @@ test(
             assert.ok(simulated.data.simulation.event_id)
             assert.equal(simulated.data.simulation.will_create_order, false)
             assert.equal(simulated.data.simulation.created_task_id, null)
-            assert.equal(simulated.data.simulation.preflight.can_create_order, true)
+            assert.equal(simulated.data.simulation.preflight.allowed, true)
             assert.equal(
                 simulated.data.simulation.preflight.quote.amounts.receive,
                 quote.data.quote.amounts.receive,
             )
         })
 
-        await t.test('both order cancellation routes', async () => {
+        await t.test('cancel by tracking reference and public order number', async () => {
             const input = {
                 route_id: credentials.route_id,
                 amount: '10',
                 income_account: 'synthetic-typescript-source',
                 outcome_account: 'synthetic-typescript-destination',
             }
-            const first = await client.exchange.submit(input, `ts-cancel-post-${randomUUID()}`)
-            const second = await client.exchange.submit(input, `ts-cancel-delete-${randomUUID()}`)
+            const first = await client.exchange.submit(input, `ts-cancel-tracking-${randomUUID()}`)
+            const second = await client.exchange.submit(input, `ts-cancel-number-${randomUUID()}`)
             const firstOrder = first.data.order.tracking_id
-            const secondOrder = second.data.order.tracking_id
+            const secondOrder = second.data.order.public_id
             assert.ok(firstOrder && secondOrder)
             assert.notEqual(first.data.order.id, second.data.order.id)
 
-            const byPost = await client.orders.cancel(firstOrder)
-            const byDelete = await client.orders.cancelByDelete(secondOrder)
-            assert.equal(byPost.data.order.id, first.data.order.id)
-            assert.equal(byDelete.data.order.id, second.data.order.id)
-            assert.equal(byPost.data.order.status.key, 'canceled_by_user')
-            assert.equal(byDelete.data.order.status.key, 'canceled_by_user')
+            const firstCancellation = await client.orders.cancel(firstOrder)
+            const secondCancellation = await client.orders.cancel(secondOrder)
+            assert.equal(firstCancellation.data.order.id, first.data.order.id)
+            assert.equal(secondCancellation.data.order.id, second.data.order.id)
+            assert.equal(firstCancellation.data.order.status.key, 'canceled_by_user')
+            assert.equal(secondCancellation.data.order.status.key, 'canceled_by_user')
             assert.equal((await client.orders.find(firstOrder)).data.status.key, 'canceled_by_user')
             assert.equal((await client.orders.find(secondOrder)).data.status.key, 'canceled_by_user')
             canceledOrderIds.push(second.data.order.id, first.data.order.id)
@@ -663,7 +669,7 @@ test(
             assert.equal(found, true, 'The synthetic receiver did not capture the expected signed event')
         })
 
-        await t.test('all 55 pinned GET operations return through their public SDK methods', async () => {
+        await t.test('all 50 pinned GET operations return through their public SDK methods', async () => {
             const {
                 fromCurrencyId,
                 toCurrencyId,
@@ -723,14 +729,12 @@ test(
                         from_currency_id: fromCurrencyId,
                         to_currency_id: toCurrencyId,
                     }),
-                getPrivateExchangeRoutesByRouteDetails: () => client.catalog.details(route),
-                getPrivateExchangeRoutesByRouteCapabilities: () => client.catalog.capabilities(route),
-                getPrivateExchangeRoutesByFromByToDetails: () =>
-                    client.catalog.pairDetails(fromCurrencyId, toCurrencyId),
-                getPrivateExchangeRoutesByFromByToCapabilities: () =>
-                    client.catalog.pairCapabilities(fromCurrencyId, toCurrencyId),
+                getPrivateExchangeRoutesCapabilities: () =>
+                    client.catalog.capabilities({
+                        from_currency_id: fromCurrencyId,
+                        to_currency_id: toCurrencyId,
+                    }),
                 getPrivateExchangeOrdersByOrder: () => client.orders.find(order),
-                getPrivateExchangeOrdersByOrderStatus: () => client.orders.status(order),
                 getPrivateExchangeOrdersByOrderActions: () => client.orders.actions(order),
                 getPrivateExchangeOrdersByOrderPaymentInstructions: () =>
                     client.payments.instructions(order),
@@ -749,7 +753,6 @@ test(
                 getPrivateReviews: () => firstNumberedPage(client.account.reviewPages({}, { maxPages: 1 })),
                 getPrivateOrdersStatuses: () => client.history.statuses(),
                 getPrivateOrders: () => client.history.list(),
-                getPrivateOrdersByOrder: () => client.history.get(order),
                 getPrivatePartner: () => client.partners.profile(),
                 getPrivatePartnerStatistics: () => client.partners.statistics(),
                 getPrivatePartnerReferrals: () =>
@@ -769,7 +772,7 @@ test(
                 .filter(([, method]) => method === 'GET')
                 .map(([operation]) => operation)
                 .sort()
-            assert.equal(expected.length, 55)
+            assert.equal(expected.length, 50)
             assert.deepEqual(Object.keys(readCalls).sort(), expected)
 
             for (const operation of expected) {

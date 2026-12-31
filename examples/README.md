@@ -44,7 +44,7 @@ node .test-build/examples/07-preflight.js
 
 Example 07 obtains its own quote, forwards the snapshot and checks the draft.
 It accepts `IEX_SDK_INCOME_ACCOUNT` and `IEX_SDK_OUTCOME_ACCOUNT` when the
-route needs payment details. Check `can_create_order` even on HTTP success.
+route needs payment details. Check `allowed` even on HTTP success.
 
 Example 11 evaluates conditions locally within `fields_in`. Use the key and
 option code from your route. Codes like `007` must stay strings.
@@ -57,7 +57,7 @@ IEX_SDK_FIELD_KEY=bank IEX_SDK_FIELD_VALUE=007 node .test-build/examples/11-rout
 
 **Only [08-create-order.ts](08-create-order.ts) creates an order.** In your
 application complete the draft, run preflight again and resolve any issues.
-When `allowed` and `can_create_order` are both true, call
+When `allowed` is true, call
 `serializeOrder({ ...draft, snapshot: review.data.preflight.snapshot })`.
 Save the returned UTF-8 bytes privately alongside a new idempotency key
 before sending anything.

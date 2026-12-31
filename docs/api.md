@@ -38,11 +38,8 @@ idempotency key. Keep that key and the original input together before the first 
 | `client.catalog.paymentSystems` | List active payment systems<br>`GET /private/exchange/payment-systems` | — | `public-api:exchange:routes:read` |
 | `client.catalog.routes` | List active exchange routes<br>`GET /private/exchange/routes` | — | `public-api:exchange:routes:read` |
 | `client.catalog.route` | Show active exchange route<br>`GET /private/exchange/routes/{route}` | — | `public-api:exchange:routes:read` |
-| `client.catalog.resolve` | Show exchange route details by currency pair<br>`GET /private/exchange/routes/details` | — | `public-api:exchange:routes:read` |
-| `client.catalog.details` | Show exchange route details by id<br>`GET /private/exchange/routes/{route}/details` | — | `public-api:exchange:routes:read` |
-| `client.catalog.capabilities` | Show route capability matrix by id<br>`GET /private/exchange/routes/{route}/capabilities` | — | `public-api:exchange:capabilities:read`<br>`public-api:exchange:routes:read` |
-| `client.catalog.pairDetails` | Show exchange route details by selected currency pair ids<br>`GET /private/exchange/routes/{from}/{to}/details` | — | `public-api:exchange:routes:read` |
-| `client.catalog.pairCapabilities` | Show route capability matrix by selected currency pair ids<br>`GET /private/exchange/routes/{from}/{to}/capabilities` | — | `public-api:exchange:capabilities:read`<br>`public-api:exchange:routes:read` |
+| `client.catalog.resolve` | Resolve an exchange route by ID or currency pair<br>`GET /private/exchange/routes/details` | — | `public-api:exchange:routes:read` |
+| `client.catalog.capabilities` | Get route capabilities by ID or currency pair<br>`GET /private/exchange/routes/capabilities` | — | `public-api:exchange:capabilities:read`<br>`public-api:exchange:routes:read` |
 
 ## exchange
 
@@ -58,8 +55,6 @@ idempotency key. Keep that key and the original input together before the first 
 | Method | Operation | Request body | Access |
 | --- | --- | --- | --- |
 | `client.orders.find` | Show current client exchange order<br>`GET /private/exchange/orders/{order}` | — | `public-api:orders:detail:read`<br>`public-api:orders:read` |
-| `client.orders.cancelByDelete` | Cancel current client exchange order<br>`DELETE /private/exchange/orders/{order}` | — | `public-api:exchange:orders:cancel` |
-| `client.orders.status` | Show compact order status<br>`GET /private/exchange/orders/{order}/status` | — | `public-api:orders:detail:read`<br>`public-api:orders:read` |
 | `client.orders.actions` | Show order state machine and allowed actions<br>`GET /private/exchange/orders/{order}/actions` | — | `public-api:exchange:orders:actions:read`<br>`public-api:orders:detail:read`<br>`public-api:orders:read` |
 | `client.orders.confirm` | Confirm payment or mark order unpaid<br>`POST /private/exchange/orders/{order}/confirm` | JSON | `public-api:exchange:orders:confirm` |
 | `client.orders.cancel` | Cancel current client exchange order<br>`POST /private/exchange/orders/{order}/cancel` | — | `public-api:exchange:orders:cancel` |
@@ -72,7 +67,6 @@ idempotency key. Keep that key and the original input together before the first 
 | `client.history.publicStatuses` | Public order status dictionary<br>`GET /public/orders/statuses` | — | Public |
 | `client.history.statuses` | Order status dictionary<br>`GET /private/orders/statuses` | — | `public-api:orders:statuses:read`<br>`public-api:orders:read` |
 | `client.history.list` | List current client orders<br>`GET /private/orders` | — | `public-api:orders:read` |
-| `client.history.get` | Show one current client order<br>`GET /private/orders/{order}` | — | `public-api:orders:detail:read`<br>`public-api:orders:read` |
 
 ## payments
 

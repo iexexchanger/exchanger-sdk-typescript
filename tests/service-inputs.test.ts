@@ -7,6 +7,7 @@ const key = 'operation-test-01'
 const order = { route_id: 7, amount: '10.00' }
 const payout = { currency_id: 4, wallet: 'synthetic-wallet', amount: '12.340' }
 const fileIntent = '70df4c90-2e0c-4f51-bf22-675fb00c6210'
+const webhookId = '6db79c16-dffc-453f-88db-5ab341ac0110'
 const card = { card_number: 'masked', file_intent: fileIntent, order: 15 }
 
 /**
@@ -36,7 +37,7 @@ async function fixture(t: TestContext) {
                     state: 1,
                     code: 422,
                     message: 'Fixture',
-                    error: { code: 'validation_failed' },
+                    error: { code: 'validation_failed', details: null },
                     meta,
                 }),
             )
@@ -75,7 +76,7 @@ test('request bodies, filters and options reject accessors before reading values
             client.subscriptions.subscribe(
                 getter({ name: 'Test', url: 'https://receiver.example', events: ['api.test'] }, 'url'),
             ),
-        () => client.subscriptions.update('id', getter({ name: 'Test' }, 'name')),
+        () => client.subscriptions.update(webhookId, getter({ name: 'Test' }, 'name')),
         () => client.history.list({}, getter({ locale: 'en' }, 'locale')),
         () => client.exchange.quote(order, getter({ locale: 'en' }, 'locale')),
         () => client.payouts.preview(payout, getter({ locale: 'en' }, 'locale')),
@@ -119,10 +120,10 @@ test('nested proxies, custom coercion and serializers never run during normaliza
 
 test('numeric verification references become exact wire strings and filters stay canonical', async (t) => {
     const { client, requests } = await fixture(t)
-    await assert.rejects(client.verification.requirements({ route_id: 7, order: 15 }), ApiError)
+    await assert.rejects(client.verification.requirements({ order: 15 }), ApiError)
     await assert.rejects(client.verification.submitCard(card), ApiError)
     await assert.rejects(client.verification.submit('id', { card }), ApiError)
-    assert.equal(requests[0]?.url, '/api/v3/private/verifications/requirements?order=15&route_id=7')
+    assert.equal(requests[0]?.url, '/api/v3/private/verifications/requirements?order=15')
     assert.equal(requests[1]?.body, JSON.stringify({ ...card, order: '15' }))
     assert.equal(requests[2]?.body, JSON.stringify({ card: { ...card, order: '15' } }))
 })
@@ -148,6 +149,7 @@ test('unsupported or ambiguous structured selectors and decimal amounts never re
     ]) {
         const input = { ...selector, amount: '10' }
         await assert.rejects(client.catalog.resolve(selector), InputError)
+        await assert.rejects(client.catalog.capabilities(selector), InputError)
         await assert.rejects(client.exchange.quote(input), InputError)
         await assert.rejects(client.exchange.simulate(input), InputError)
         await assert.rejects(client.exchange.preflight(input), InputError)
@@ -155,6 +157,7 @@ test('unsupported or ambiguous structured selectors and decimal amounts never re
     }
     const lookup = { route_id: 7, from_code: 'USD', outcome_payment_system: 8 }
     await assert.rejects(client.catalog.resolve(lookup), InputError)
+    await assert.rejects(client.catalog.capabilities(lookup), InputError)
     assert.equal(requests.length, 0)
     const input = { from: '007', to_currency_id: 8, amount: '10.00' }
     await assert.rejects(client.exchange.quote(input), ApiError)
@@ -301,7 +304,129 @@ test('saved payout requests reject ambiguous amounts before they can request the
     assert.equal(serializePayout(unicode), JSON.stringify(unicode))
 })
 
-test('saved order requests preserve current selectors, numeric rate modes and open form fields', async (t) => {
+test('nullable pricing and order fields retain their exact saved representation', async (t) => {
+    const { client, requests } = await fixture(t)
+    const quote = {
+        ...order,
+        type_rate: null,
+        city_id: null,
+        card_verification_required: null,
+        promo_code: null,
+    }
+    const draft = {
+        ...quote,
+        country: null,
+        handover: null,
+        outcome_amount: null,
+        income_account: null,
+        outcome_account: null,
+        fields_in: null,
+        fields_out: null,
+        direction_fields: null,
+        user_fields: null,
+        extra_out: null,
+        device_type: null,
+        snapshot: null,
+    }
+    const saved = ' ' + JSON.stringify(draft) + '\n'
+    await assert.rejects(client.exchange.submit(saved, key), ApiError)
+    assert.equal(requests.at(-1)?.body, saved)
+    await assert.rejects(client.exchange.quote(quote), ApiError)
+    assert.equal(requests.at(-1)?.body, JSON.stringify(quote))
+    assert.equal(serializeOrder(draft), JSON.stringify(draft))
+})
+
+test('catalog and pricing enforce code point limits before signing a draft or replay', async (t) => {
+    const { client, requests } = await fixture(t)
+    const code = '🪙'.repeat(64)
+    for (const pair of [
+        { from: code + 'A', to: 'EUR' },
+        { from: 'USD', to: code + 'A' },
+    ]) {
+        await assert.rejects(client.catalog.resolve(pair), InputError)
+        await assert.rejects(client.catalog.capabilities(pair), InputError)
+        await assert.rejects(client.exchange.quote({ ...pair, amount: '1' }), InputError)
+        await assert.rejects(
+            client.exchange.submit(JSON.stringify({ ...pair, amount: '1' }), key),
+            InputError,
+        )
+    }
+    for (const extra of [
+        { promo_code: code + 'A' },
+        { income_account: 'A'.repeat(256) },
+        { outcome_account: 'A'.repeat(256) },
+        { device_type: 'A'.repeat(33) },
+    ]) {
+        const input = { ...order, ...extra }
+        assert.throws(() => serializeOrder(input), InputError)
+        await assert.rejects(client.exchange.submit(JSON.stringify(input), key), InputError)
+    }
+    assert.equal(requests.length, 0)
+    const exact = {
+        from: code,
+        to: 'EUR',
+        amount: '1',
+        promo_code: code,
+        income_account: '🪙'.repeat(255),
+        outcome_account: 'A'.repeat(255),
+        device_type: '🪙'.repeat(32),
+    }
+    assert.equal(serializeOrder(exact), JSON.stringify(exact))
+})
+
+test('pricing accepts 128 selected fees and rejects larger drafts and saved orders before dispatch', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { exchange } = client
+    const selected_fees = Array.from({ length: 128 }, (_, index) => ({ id: index + 1 }))
+    const oversized = { ...order, selected_fees: [...selected_fees, { id: 129 }] }
+    assert.throws(() => serializeOrder(oversized), InputError)
+    await assert.rejects(exchange.quote(oversized), InputError)
+    await assert.rejects(exchange.simulate(oversized), InputError)
+    await assert.rejects(exchange.preflight(oversized), InputError)
+    await assert.rejects(exchange.submit(oversized, key), InputError)
+    await assert.rejects(exchange.submit(JSON.stringify(oversized), key), InputError)
+    assert.equal(requests.length, 0)
+    const exact = { ...order, selected_fees }
+    const saved = ' ' + JSON.stringify(exact) + '\n'
+    assert.equal(serializeOrder(exact), JSON.stringify(exact))
+    await assert.rejects(exchange.quote(exact), ApiError)
+    await assert.rejects(exchange.submit(exact, key), ApiError)
+    await assert.rejects(exchange.submit(saved, key), ApiError)
+    assert.deepEqual(
+        requests.map(({ body }) => body),
+        [JSON.stringify(exact), JSON.stringify(exact), saved],
+    )
+})
+
+test('numeric and malformed rate selections never reach pricing, order serialization or replay', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { exchange } = client
+    for (const type_rate of [0, 1, '0', '1', 'Fixed', 'floating ']) {
+        const input = { ...order, type_rate }
+        assert.throws(() => Reflect.apply(serializeOrder, undefined, [input]), InputError)
+        await assert.rejects(Reflect.apply(exchange.quote, exchange, [input]), InputError)
+        await assert.rejects(Reflect.apply(exchange.preflight, exchange, [input]), InputError)
+        await assert.rejects(Reflect.apply(exchange.simulate, exchange, [input]), InputError)
+        await assert.rejects(Reflect.apply(exchange.submit, exchange, [input, key]), InputError)
+        await assert.rejects(exchange.submit(JSON.stringify(input), key), InputError)
+    }
+    assert.equal(requests.length, 0)
+})
+
+test('a named rate choice stays the same through pricing, preflight and serialization', async (t) => {
+    const { client, requests } = await fixture(t)
+    for (const type_rate of ['fixed', 'floating'] as const) {
+        const input = { ...order, type_rate }
+        const body = JSON.stringify(input)
+        assert.equal(serializeOrder(input), body)
+        await assert.rejects(client.exchange.quote(input), ApiError)
+        assert.equal(requests.at(-1)?.body, body)
+        await assert.rejects(client.exchange.preflight(input), ApiError)
+        assert.equal(requests.at(-1)?.body, body)
+    }
+})
+
+test('saved order requests preserve named rate modes and open form fields byte for byte', async (t) => {
     const { client, requests } = await fixture(t)
     for (const fields of [
         { amount: 10 },
@@ -326,8 +451,8 @@ test('saved order requests preserve current selectors, numeric rate modes and op
     await assert.rejects(client.exchange.submit('{"amount":"10"}', key), InputError)
     assert.equal(requests.length, 0)
     for (const saved of [
-        ' { "route_id": 7, "amount": "10.00", "fields_in": {"email":"007"}, "type_rate":0 }\n',
-        '{"from_currency_id":7,"to":"USD","amount":"10.00","type_rate":1}',
+        ' { "route_id": 7, "amount": "10.00", "fields_in": {"email":"007"}, "type_rate":"fixed" }\n',
+        '{"from_currency_id":7,"to":"USD","amount":"10.00","type_rate":"floating"}',
         '{"from":"007","to_currency_id":8,"amount":"10.00","type_rate":"fixed"}',
     ]) {
         await assert.rejects(client.exchange.submit(saved, key), ApiError)
@@ -363,6 +488,11 @@ test('verification requirements need an order, a route or both payment systems',
         {},
         { income_payment_system: 1 },
         { outcome_payment_system: 2 },
+        { order: 15, route_id: 7 },
+        { order: 15, income_payment_system: 1 },
+        { order: 15, income_payment_system: 1, outcome_payment_system: 2 },
+        { route_id: 7, outcome_payment_system: 2 },
+        { route_id: 7, income_payment_system: 1, outcome_payment_system: 2 },
         { order: '0' },
         { order: ' ' },
         { order: 'x'.repeat(129) },
@@ -442,6 +572,7 @@ test('normalization never executes symbol accessors during spreads or list valid
     const intents = Object.defineProperty(['evidence'], Symbol.iterator, accessor)
     const controls = Object.defineProperty({ maxPages: 1 }, Symbol('metadata'), accessor)
     await assert.rejects(client.catalog.resolve(selector), InputError)
+    await assert.rejects(client.catalog.capabilities(selector), InputError)
     await assert.rejects(
         client.verification.submitCard({ ...card, additional_file_intents: intents }),
         InputError,
@@ -504,6 +635,21 @@ test('all verification paths require UUIDs for primary, additional and grouped f
     await assert.rejects(verification.submitCard(evidence), ApiError)
 })
 
+test('identity evidence can consist of documents alone, but empty sections never reach HTTP', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { verification } = client
+    for (const identity of [{ fields: {} }, { fields: {}, file_intents_by_field: {} }]) {
+        await assert.rejects(verification.submitIdentity(identity), InputError)
+        await assert.rejects(verification.submit('order', { identity }), InputError)
+    }
+    assert.equal(requests.length, 0)
+    const identity = { file_intents_by_field: { document: [fileIntent] } }
+    await assert.rejects(verification.submitIdentity(identity), ApiError)
+    await assert.rejects(verification.submit('order', { identity }), ApiError)
+    assert.equal(requests[0]?.body, JSON.stringify(identity))
+    assert.equal(requests[1]?.body, JSON.stringify({ identity }))
+})
+
 test('verification submissions and upload allocations reject undeclared fields at every fixed level', async (t) => {
     const { client, requests } = await fixture(t)
     const identity = { fields: { full_name: 'Synthetic' } }
@@ -532,7 +678,7 @@ test('closed request objects reject unknown keys while event payloads retain cus
     await assert.rejects(client.account.review(review), InputError)
     await assert.rejects(client.payments.receipts('id', position), InputError)
     await assert.rejects(client.subscriptions.subscribe(extra), InputError)
-    await assert.rejects(client.subscriptions.update('id', extra), InputError)
+    await assert.rejects(client.subscriptions.update(webhookId, extra), InputError)
     await assert.rejects(client.subscriptions.test(event), InputError)
     assert.equal(requests.length, 0)
     const sample = { payload: { custom: { sample: '007' } } }
@@ -544,7 +690,7 @@ test('webhook creation and updates require an HTTPS destination', async (t) => {
     const { client, requests } = await fixture(t)
     const input = { name: 'Test', url: 'http://example.test/hook', events: ['api.test'] }
     await assert.rejects(client.subscriptions.subscribe(input), InputError)
-    await assert.rejects(client.subscriptions.update('id', { url: input.url }), InputError)
+    await assert.rejects(client.subscriptions.update(webhookId, { url: input.url }), InputError)
     assert.equal(requests.length, 0)
 })
 
@@ -569,7 +715,11 @@ test('list methods reject unsupported controls and filters from another resource
 
 test('catalog lookups, pricing and saved orders reject route aliases', async (t) => {
     const { client, requests } = await fixture(t)
+    for (const method of ['resolve', 'capabilities'] as const) {
+        await assert.rejects(Reflect.apply(client.catalog[method], client.catalog, [7]), InputError)
+    }
     for (const selector of [
+        { route_id: 7, from: 'USD', to: 'EUR' },
         { direction_id: 7 },
         { from_code: 'USD', to_code: 'EUR' },
         { income_payment_system: 12, outcome_payment_system: 13 },
@@ -578,10 +728,12 @@ test('catalog lookups, pricing and saved orders reject route aliases', async (t)
     ]) {
         const input = { ...selector, amount: '1' }
         await assert.rejects(client.exchange.submit(JSON.stringify(input), key), InputError)
-        await assert.rejects(
-            async () => Reflect.apply(client.catalog.resolve, client.catalog, [selector]),
-            InputError,
-        )
+        for (const method of ['resolve', 'capabilities'] as const) {
+            await assert.rejects(
+                async () => Reflect.apply(client.catalog[method], client.catalog, [selector]),
+                InputError,
+            )
+        }
         for (const method of ['quote', 'preflight', 'simulate'] as const) {
             await assert.rejects(
                 async () => Reflect.apply(client.exchange[method], client.exchange, [input]),
@@ -608,6 +760,31 @@ test('pricing rejects unexpected fee and transfer keys without filtering dynamic
         await assert.rejects(client.exchange.submit(JSON.stringify(input), key), InputError)
     }
     assert.equal(requests.length, 0)
+})
+
+test('standalone and order card checks preserve nullable references and bound their text fields', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { verification } = client
+    for (const tooLong of [
+        { order: 'A'.repeat(129) },
+        { name: 'A'.repeat(256) },
+        { card_number: 'A'.repeat(256) },
+    ]) {
+        const input = { ...card, ...tooLong }
+        await assert.rejects(verification.submitCard(input), InputError)
+        await assert.rejects(verification.submit('order', { card: input }), InputError)
+    }
+    assert.equal(requests.length, 0)
+    for (const input of [
+        { ...card, order: null, currency_id: 10, name: null },
+        { ...card, order: 'reference', currency_id: null },
+        { ...card, order: 'A'.repeat(128), name: '🪙'.repeat(255), card_number: 'X'.repeat(255) },
+    ]) {
+        await assert.rejects(verification.submitCard(input), ApiError)
+        assert.equal(requests.at(-1)?.body, JSON.stringify(input))
+        await assert.rejects(verification.submit('order', { card: input }), ApiError)
+        assert.equal(requests.at(-1)?.body, JSON.stringify({ card: input }))
+    }
 })
 
 test('card submission uses only order and checks all photo UUIDs together regardless of case', async (t) => {
@@ -704,4 +881,175 @@ test('explicit null handover and outcome amount remain part of the exact order d
     assert.equal(serializeOrder(input), JSON.stringify(input))
     await assert.rejects(client.exchange.preflight(input), ApiError)
     assert.equal(requests[1]?.body, JSON.stringify(input))
+})
+
+test('standalone card checks require an order or a currency while checkout supplies its own context', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { verification } = client
+    const photo = { card_number: 'masked', file_intent: fileIntent }
+    const empty = { ...photo, order: null, currency_id: null }
+    for (const input of [photo, empty, { ...photo, order: null }, { ...photo, currency_id: null }]) {
+        await assert.rejects(
+            async () => Reflect.apply(verification.submitCard, verification, [input]),
+            InputError,
+        )
+    }
+    assert.equal(requests.length, 0)
+    for (const input of [photo, empty]) {
+        await assert.rejects(verification.submit('checkout', { card: input }), ApiError)
+        assert.equal(requests.at(-1)?.body, JSON.stringify({ card: input }))
+    }
+    for (const input of [
+        { ...photo, currency_id: 1 },
+        { ...photo, currency_id: 1, order: 'checkout' },
+    ]) {
+        await assert.rejects(verification.submitCard(input), ApiError)
+        assert.equal(requests.at(-1)?.body, JSON.stringify(input))
+    }
+})
+
+test('order-bound uploads require a nonblank reference before dispatch for either purpose', async (t) => {
+    const { client, requests } = await fixture(t)
+    for (const purpose of ['identity_verification', 'card_verification'] as const) {
+        for (const resource_type of ['order', '  order\t']) {
+            const input = { purpose, resource_type }
+            await assert.rejects(client.files.begin(input), InputError)
+            for (const resource_id of [null, '', ' \t ']) {
+                await assert.rejects(client.files.begin({ ...input, resource_id }), InputError)
+            }
+        }
+    }
+    assert.equal(requests.length, 0)
+    const purpose = 'card_verification' as const
+    for (const input of [
+        { purpose, resource_type: ' order ', resource_id: ' 007 ' },
+        { purpose, resource_type: 'Order' },
+        { purpose, resource_type: 'profile', resource_id: null },
+    ]) {
+        await assert.rejects(client.files.begin(input), ApiError)
+        assert.equal(requests.at(-1)?.body, JSON.stringify(input))
+    }
+})
+
+test('upload reservations enforce request bounds without narrowing nullable bindings', async (t) => {
+    const { client, requests } = await fixture(t)
+    const purpose = 'identity_verification' as const
+    const limit = {
+        purpose,
+        resource_type: '🪙'.repeat(64),
+        resource_id: '🪙'.repeat(128),
+        field_key: '🪙'.repeat(128),
+        allowed_extensions: ['jpg', 'a'.repeat(16)],
+        max_bytes: 1024,
+    }
+    for (const invalid of [
+        { max_bytes: 1023 },
+        { resource_type: limit.resource_type + 'x' },
+        { resource_id: limit.resource_id + 'x' },
+        { field_key: limit.field_key + 'x' },
+        { allowed_extensions: ['jpg', 'a'.repeat(17)] },
+    ]) {
+        await assert.rejects(client.files.begin({ ...limit, ...invalid }), InputError)
+    }
+    assert.equal(requests.length, 0)
+    await assert.rejects(client.files.begin(limit), ApiError)
+    assert.equal(requests.at(-1)?.body, JSON.stringify(limit))
+    const defaults = {
+        purpose,
+        resource_type: null,
+        resource_id: null,
+        field_key: null,
+        allowed_extensions: null,
+        max_bytes: null,
+    }
+    await assert.rejects(client.files.begin(defaults), ApiError)
+    assert.equal(requests.at(-1)?.body, JSON.stringify(defaults))
+})
+
+test('test events target a UUID or explicitly allow all matching subscriptions with null', async (t) => {
+    const { client, requests } = await fixture(t)
+    for (const endpoint_id of ['', '123', 'invalid', ' ' + webhookId, webhookId + ' ']) {
+        await assert.rejects(client.subscriptions.test({ endpoint_id }), InputError)
+    }
+    assert.equal(requests.length, 0)
+    for (const endpoint_id of [null, webhookId.toUpperCase()]) {
+        const input = { endpoint_id, payload: { fixture: true } }
+        await assert.rejects(client.subscriptions.test(input), ApiError)
+        assert.equal(requests.at(-1)?.body, JSON.stringify(input))
+    }
+})
+
+test('webhook URLs require the exact endpoint, delivery or event UUID before HTTP', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { subscriptions, notifications } = client
+    for (const id of ['123', 'event-name', webhookId.slice(1), webhookId + ' ']) {
+        await assert.rejects(subscriptions.get(id), InputError)
+        await assert.rejects(subscriptions.update(id, { status: 'paused' }), InputError)
+        await assert.rejects(subscriptions.unsubscribe(id), InputError)
+        await assert.rejects(subscriptions.rotateSecret(id), InputError)
+        await assert.rejects(notifications.event(id), InputError)
+        await assert.rejects(notifications.delivery(id), InputError)
+        await assert.rejects(notifications.retry(id), InputError)
+    }
+    assert.equal(requests.length, 0)
+    const upper = webhookId.toUpperCase()
+    await assert.rejects(subscriptions.get(upper), ApiError)
+    assert.equal(requests.at(-1)?.url, '/api/v3/private/webhooks/' + upper)
+})
+
+test('delivery filters validate endpoint and event UUIDs on direct and paginated requests', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { notifications } = client
+    for (const filter of [{ endpoint_id: '123' }, { event_id: webhookId + ' ' }]) {
+        await assert.rejects(notifications.deliveries({ filter }), InputError)
+        await assert.rejects(notifications.deliveryPages({ filter }, { maxPages: 1 }).next(), InputError)
+    }
+    assert.equal(requests.length, 0)
+    const eventId = '6C5D30F0-D397-44B5-95A4-C54266F20249'
+    const filter = { endpoint_id: webhookId, event_id: eventId }
+    await assert.rejects(notifications.deliveries({ filter }), ApiError)
+    const url = new URL(requests.at(-1)?.url ?? '', 'https://example.test')
+    assert.equal(url.searchParams.get('filter[endpoint_id]'), webhookId)
+    assert.equal(url.searchParams.get('filter[event_id]'), eventId)
+})
+
+test('webhook changes require at least one setting and status belongs only to updates', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { subscriptions } = client
+    const endpoint = { name: 'Fixture', url: 'https://receiver.example', events: ['api.test'] }
+    const paused = { ...endpoint, status: 'paused' as const }
+    await assert.rejects(
+        async () => Reflect.apply(subscriptions.subscribe, subscriptions, [paused]),
+        InputError,
+    )
+    await assert.rejects(
+        async () => Reflect.apply(subscriptions.update, subscriptions, [webhookId, {}]),
+        InputError,
+    )
+    assert.equal(requests.length, 0)
+    await assert.rejects(subscriptions.update(webhookId, { status: 'paused' }), ApiError)
+    await assert.rejects(subscriptions.update(webhookId, { payload_version: 'v2' }), ApiError)
+    assert.equal(requests.length, 2)
+})
+
+test('webhook creation and updates bound event names and lists in Unicode characters', async (t) => {
+    const { client, requests } = await fixture(t)
+    const { subscriptions } = client
+    const endpoint = {
+        name: '🪙'.repeat(80),
+        url: 'https://receiver.example',
+        events: ['e'.repeat(120), ...Array.from({ length: 49 }, (_, index) => 'event.' + index)],
+    }
+    for (const change of [
+        { name: endpoint.name + 'x' },
+        { events: ['e'.repeat(121)] },
+        { events: [...endpoint.events, 'one.more'] },
+    ]) {
+        await assert.rejects(subscriptions.subscribe({ ...endpoint, ...change }), InputError)
+        await assert.rejects(subscriptions.update(webhookId, change), InputError)
+    }
+    assert.equal(requests.length, 0)
+    await assert.rejects(subscriptions.subscribe(endpoint), ApiError)
+    await assert.rejects(subscriptions.update(webhookId, endpoint), ApiError)
+    assert.equal(requests.length, 2)
 })

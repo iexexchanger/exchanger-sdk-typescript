@@ -114,7 +114,13 @@ test('structured API errors expose server diagnostics only through explicit prop
     const origin = await listen(t, (_request, response) => {
         response.statusCode = 403
         response.end(
-            JSON.stringify({ state: 1, code: 403, message, error: { code: 'scope_denied' }, meta }),
+            JSON.stringify({
+                state: 1,
+                code: 403,
+                message,
+                error: { code: 'scope_denied', details: null },
+                meta,
+            }),
         )
     })
 
@@ -290,7 +296,7 @@ test('multipart early API rejection is surfaced without waiting for the unsent f
                     state: 1,
                     code: 413,
                     message: 'File exceeds installation limit',
-                    error: { code: 'upload_too_large' },
+                    error: { code: 'upload_too_large', details: null },
                     meta,
                 }),
             )
@@ -639,13 +645,38 @@ test('reply metadata, nested secrets and reusable route snapshots have separate 
     }
 })
 
+test('API errors require a machine code and an explicit details object or null', async (t) => {
+    const failures = [
+        { code: 'remote_failure' },
+        { code: 'remote_failure', details: [] },
+        { type: 'remote_failure', details: null },
+        { code: 'future_code', details: null },
+    ]
+    const origin = await listen(t, (_request, response) => {
+        response.writeHead(422)
+        response.end(
+            JSON.stringify({ state: 1, code: 422, message: 'Rejected', error: failures.shift(), meta }),
+        )
+    })
+    const { system } = new Exchanger({ origin, allowInsecureLoopback: true })
+    for (let index = 0; index < 3; index++) {
+        await assert.rejects(system.check(), ProtocolError)
+    }
+    await assert.rejects(system.check(), (error: unknown) => {
+        assert.ok(error instanceof ApiError)
+        assert.equal(error.code, 'future_code')
+        assert.equal(error.details, null)
+        return true
+    })
+})
+
 test('private rejection data is available to the caller without appearing in routine error output', async (t) => {
     const details = { fields: { wallet: ['synthetic-wallet-diagnostic'] }, reason: 'validation' }
     const raw = JSON.stringify({
         state: 1,
         code: 422,
         message: 'remote explanation',
-        error: { code: 'validation_failed', type: 'validation_failed', details },
+        error: { code: 'validation_failed', details },
         meta,
     })
     const origin = await listen(t, (_request, response) => {

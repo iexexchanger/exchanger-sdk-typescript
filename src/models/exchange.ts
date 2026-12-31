@@ -16,6 +16,7 @@ import {
     either,
     emptyList,
     dictionary,
+    type Guard,
     type Model,
 } from '../internal/guards.js'
 import { requirements } from './verification.js'
@@ -23,6 +24,63 @@ import { requirements } from './verification.js'
 const map = either(record, emptyList)
 const optionalText = nullable(text)
 const optionalDecimal = nullable(decimal)
+
+/**
+ * Rate names used in checkout requests, catalog defaults and quote selections.
+ * Exact matching keeps numeric or localized labels out of the signed request.
+ */
+export const isRateMode = oneOf('fixed', 'floating')
+
+/**
+ * The machine name of a pricing mode. Pass the customer's choice unchanged
+ * to the quote and to every subsequent check of the same draft.
+ */
+export type RateMode = Model<typeof isRateMode>
+
+/**
+ * A route without a choice returns an empty object. When prices can be compared,
+ * both named alternatives are present and use the same entry format.
+ */
+type RateModes<T> = Readonly<Record<RateMode, T>> | Readonly<Partial<Record<RateMode, never>>>
+
+/**
+ * Check the entire mode map before exposing either alternative to a form.
+ * Catalog entries describe fees and visibility. Quote entries carry prices.
+ * An array, a partial pair or an additional mode cannot represent either map.
+ */
+function rateModes<T>(entry: Guard<T>): Guard<RateModes<T>> {
+    const pair = shape({ fixed: entry, floating: entry })
+    return (value): value is RateModes<T> => {
+        if (!record(value)) {
+            return false
+        }
+        const size = Object.keys(value).length
+        return size === 0 || (size === 2 && pair(value))
+    }
+}
+
+const routeRateOptions = {
+    selectable: flag,
+    default: isRateMode,
+    modes: rateModes(shape({ fee: optionalText, is_displayed: flag })),
+}
+
+/**
+ * Match the choice advertised by a route to its actual pricing options.
+ * Capabilities may omit either projection. Check their agreement whenever
+ * both appear, while allowing a complete empty map for a single rate.
+ */
+function consistentRateOptions(rate: {
+    readonly selectable?: boolean
+    readonly modes?: RateModes<unknown>
+}): boolean {
+    return (
+        rate.selectable === undefined ||
+        rate.modes === undefined ||
+        rate.selectable === Object.hasOwn(rate.modes, 'fixed')
+    )
+}
+
 export const currency = shape(
     { id: positive },
     {
@@ -78,16 +136,7 @@ export const route = shape(
                 max_receive: optionalDecimal,
             },
         ),
-        rate: shape(
-            {},
-            {
-                type: oneOf('fixed', 'selectable'),
-                course: optionalText,
-                is_type_rate: flag,
-                default_type_rate: oneOf(0, 1),
-                modes: map,
-            },
-        ),
+        rate: where(shape({ ...routeRateOptions, course: optionalText }), consistentRateOptions),
         features: map,
         sorting: map,
         timestamps: map,
@@ -186,7 +235,7 @@ const contract = shape(
     {},
     {
         dynamic_fields: fields,
-        rate: shape({ selector_fees: shape(selector) }),
+        rate: shape({ selector_fees: shape(selector) }, { description: optionalText }),
         files: shape(
             {},
             { ...files, create_upload_intent_endpoint: text, commit_upload_intent_endpoint: text },
@@ -198,15 +247,9 @@ const contract = shape(
         currency_fields: list(text),
     },
 )
-const operationContract = where(
+export const operationContract = where(
     shape({ version: text, route, operation, snapshot, contract }),
     (value) => value.route.id === value.snapshot.route_id,
-)
-export const isExchangeRouteDetail = where(
-    shape({ route, operation, contract }, { snapshot, operation_contract: operationContract }),
-    (value) =>
-        (!value.snapshot || value.snapshot.route_id === value.route.id) &&
-        (!value.operation_contract || value.operation_contract.route.id === value.route.id),
 )
 const capabilityField = shape(
     { key: text, required: flag, type: text, source: text },
@@ -230,7 +273,13 @@ const capabilities = where(
             status: record,
             actions: dictionary(routeAction),
             amounts: record,
-            rate: shape({ selector_fees: shape({ ...selector, title: optionalText, text: optionalText }) }),
+            rate: where(
+                shape(
+                    { selector_fees: shape({ ...selector, title: optionalText, text: optionalText }) },
+                    { ...routeRateOptions, description: optionalText },
+                ),
+                consistentRateOptions,
+            ),
             fields: list(capabilityField),
             endpoints: shape({}, { status_summary: text, payment_status: text }),
             snapshot,
@@ -254,26 +303,28 @@ const capabilities = where(
         (!value.operation_contract || value.operation_contract.route.id === value.route_id),
 )
 export const isRouteCapabilitiesResult = shape({ capabilities })
-const selection = { selected: oneOf('fixed', 'floating', null), modes: map }
+const quotedModes = rateModes(shape({ value: text, display: text }))
 const quote = shape(
     {
         route,
         selector_fees: shape(selector),
         amounts: shape({ give: decimal, receive: decimal }),
         components: list(record),
-        rate: shape({ display: text, value: decimal }, { source: oneOf('calculation'), ...selection }),
+        rate: shape(
+            { modes: quotedModes },
+            { display: text, value: decimal, source: oneOf('calculation'), selected: nullable(isRateMode) },
+        ),
         promo: shape({ applied: flag, base_receive_amount: decimal }),
-        task_payload: record,
     },
     {
         base_rate: shape(
-            {},
+            { modes: quotedModes },
             {
                 display: optionalText,
                 value: optionalDecimal,
                 available: flag,
                 source: oneOf('direction'),
-                ...selection,
+                selected: nullable(isRateMode),
                 note: text,
             },
         ),
@@ -281,8 +332,8 @@ const quote = shape(
             {},
             {
                 city_id: nullable(integer),
-                selected_fee_type: optionalText,
                 selected_fees: list(shape(fee)),
+                checkbox_fees: array,
                 card_verification_required: flag,
             },
         ),
@@ -299,7 +350,6 @@ const issue = shape(
 export const isOrderPreflight = where(
     shape({
         allowed: flag,
-        can_create_order: flag,
         missing_fields: list(shape({}, { field: text, type: text, message: text })),
         validation_errors: either(dictionary(list(text)), emptyList),
         validation_issues: list(issue),
@@ -338,7 +388,8 @@ export type PaymentSystem = Model<typeof paymentSystem>
 
 /**
  * Current exchange direction, limits and rate modes.
- * Use the enabled state for discovery and preflight the final amount before submission.
+ * Check `rate.selectable` before displaying a choice and use `rate.default` to
+ * initialize it. The fee label can contain a percentage or be null.
  */
 export type Route = Model<typeof route>
 
@@ -367,16 +418,11 @@ export type DynamicField = Model<typeof field>
 export type DynamicFields = Model<typeof fields>
 
 /**
- * Route-specific operation schema and its associated snapshot.
- * The route identifier must agree with the signed snapshot before the contract is exposed.
+ * Versioned route terms returned directly by `client.catalog.resolve`.
+ * Read form requirements from `contract` and retain the signed snapshot for this route.
+ * Capabilities and preflight may also include these terms under `operation_contract`.
  */
 export type OperationContract = Model<typeof operationContract>
-
-/**
- * Resolved exchange operation with optional current form contract.
- * Use the current dynamic fields to render an order form and gather required inputs.
- */
-export type RouteDetails = Model<typeof isExchangeRouteDetail>
 
 /**
  * One advertised action for a route, including the endpoint and required permissions.
@@ -392,13 +438,14 @@ export type RouteCapabilities = Model<typeof capabilities>
 
 /**
  * Amounts, rate and fee options returned by the pricing engine.
- * Retain the original decimal strings even when the display rate uses a different format.
+ * Read the available fee choices from `selector_fees` and the applied choices from
+ * `adjustments.selected_fees`. Retain the original decimal strings for reconciliation.
  */
 export type Quote = Model<typeof quote>
 
 /**
  * Local eligibility checks. External processing is deferred until submission.
- * Check can_create_order together with validation issues before asking for confirmation.
+ * Check `allowed` and show any missing fields or validation issues before asking for confirmation.
  */
 export type Preflight = Model<typeof isOrderPreflight>
 
