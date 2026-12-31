@@ -12,7 +12,7 @@ The package uses ES modules on Node.js 24 or newer. Keep signing credentials on 
 npm install @iexexchanger/exchanger-sdk
 ```
 
-This branch documents the upcoming **0.2** release. To try it from source, run `pnpm install` followed by `pnpm pack` in the checkout. Install the resulting tarball in your application.
+**Upgrading from 0.1.x?** Version 0.2 changes the client constructor, resource methods and response fields. Review the [migration table](CHANGELOG.md#breaking-changes) before upgrading.
 
 ## Check your connection
 

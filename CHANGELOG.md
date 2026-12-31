@@ -1,18 +1,38 @@
 # Changelog
 
-## Unreleased · 0.2.0
+## v0.2.0 — 2026-12-31
 
-- Built a new client with fourteen resources over one shared connection. The [integration guide](docs/workflows.md) covers configuration, checkout, recovery and incoming events.
-- Bound all 79 Public API operations to a native catalog generated from OpenAPI. Each operation owns its route template, authentication, body format and operation key policy.
-- Introduced typed requests, result models, structured failures and tracing metadata. Monetary inputs preserve decimal precision and route snapshots carry the published form revision.
-- Added bounded page traversal, standalone webhook verification and explicit recovery for saved writes.
-- Reject unknown fields in saved payouts before submission. Omitted or null amounts still request the full balance.
-- Verify the destination currency when a payout receipt supplies one. Historical receipts can still have a null currency.
-- Stop pagination when a continuation changes the original ordering or fails to advance.
-- Check that a verification lookup includes an order, a route or both payment systems before sending it.
-- Support repeated status filters and split transfer recipients. Preserve the original bytes of approved writes.
-- Isolate uploaded file contents and webhook bytes from caller mutations during asynchronous handling.
-- Added eleven executable examples and public distribution checks. The API in this release requires updating application code before upgrading.
+The new `Exchanger` client groups all 79 Public API v3 operations into 14 typed resources. A Node.js service can share one client across requests while each call keeps its own locale, correlation ID and cancellation signal.
+
+### Breaking changes
+
+Use Node.js 24 or later with ES modules. Keep the token and signing secret in your server environment.
+
+Replace the `Client` import with `Exchanger` from `@iexexchanger/exchanger-sdk`. Move `bearerToken` to `credentials.token` and `hmacSecret` to `credentials.secret`.
+
+| Task | 0.1.x | 0.2.0 |
+| --- | --- | --- |
+| Constructor options | `{ origin, bearerToken, hmacSecret }` | `{ origin, credentials: { token, secret } }` |
+| Check credentials | `client.platform.privatePing()` | `client.system.authenticate()` |
+| Submit a saved order | `client.orders.create(body, key)` | `client.exchange.submit(body, key)` |
+| Read a result | `reply.result` | `reply.data` |
+
+### Working with the API
+
+- Pass the complete quote snapshot into `client.exchange.preflight()` to see which form fields still need attention before checkout.
+- Save `serializeOrder(order)` and the operation key together. After a timeout, resubmit that pair and check `reply.replayed` to identify a replay.
+- Iterate over `client.history.pages()` with `for await...of`. Set `maxPages` to cap the work and pass an `AbortSignal` to cancel the entire traversal.
+- Import `verifyWebhook` from `@iexexchanger/exchanger-sdk/webhook` to verify v2 deliveries without creating an API client.
+
+### Validation and recovery
+
+- Order queries accept repeated status filters. Order drafts preserve the destination and decimal amount for each split transfer.
+- The SDK snapshots uploads and webhook bytes so later changes to the caller’s buffer cannot change the data being processed.
+- Page traversal stops if a continuation changes the requested ordering or fails to advance.
+- Saved payout requests reject unknown fields. An omitted or null amount still requests the full balance. The client checks the currency when present and accepts historical receipts with a null currency.
+- Verification lookups require an order, a route or both payment systems.
+
+See the [integration guide](docs/workflows.md) for the full workflow. This package is available under the [MIT License](LICENSE).
 
 ## 0.1.0
 
