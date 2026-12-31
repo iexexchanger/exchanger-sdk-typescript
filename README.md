@@ -6,12 +6,12 @@ Use Public API v3 from a Node.js service. Quote an exchange, validate an order, 
 
 ## Install
 
-This checkout targets **OpenAPI 5.0.0** at `/api/v3`. To try the changes before release, run the examples from this checkout against a server with the same contract. The installation command below selects the published release. Check the [changelog](CHANGELOG.md) for differences.
+**Version 0.3.0 requires a server that implements the OpenAPI 5.0.0 contract at `/api/v3`.** If you are upgrading from 0.2.x, review the [breaking changes](CHANGELOG.md#breaking-changes) before switching clients.
 
-Use Node.js 24 or newer with ES modules. Install the compiled package from the [GitHub release](https://github.com/iexexchanger/exchanger-sdk-typescript/releases/tag/v0.2.1) and keep signing credentials on the server.
+Use Node.js 24 or newer with ES modules. Keep signing credentials on the server.
 
 ```sh
-npm install https://github.com/iexexchanger/exchanger-sdk-typescript/releases/download/v0.2.1/iexexchanger-exchanger-sdk-0.2.1.tgz
+npm install @iexexchanger/exchanger-sdk@0.3.0
 ```
 
 ## Check your connection

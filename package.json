@@ -1,6 +1,6 @@
 {
     "name": "@iexexchanger/exchanger-sdk",
-    "version": "0.2.1",
+    "version": "0.3.0",
     "description": "TypeScript SDK for the iEXExchanger Public API v3 and webhook deliveries.",
     "license": "MIT",
     "type": "module",
