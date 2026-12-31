@@ -1,12 +1,13 @@
-import { printFields, runExample } from './environment.js'
-import { createClient } from './example-client.js'
+import { connect } from './connection.js'
+import { run } from './cli.js'
 
-await runExample(async () => {
-    const { result, meta } = await createClient(false).platform.ping()
-    printFields({
-        status: result.status,
-        site_name: result.site_name,
-        time: result.time,
-        request_id: meta.request_id,
-    })
+/**
+ * Probe the installation configured in IEX_SDK_ORIGIN with the public client.
+ * The server name helps confirm the destination before loading credentials.
+ * A successful check establishes reachability only.
+ */
+await run(async () => {
+    const client = connect('public')
+    const ping = await client.system.check()
+    return { site: ping.data.site_name, status: ping.data.status }
 })

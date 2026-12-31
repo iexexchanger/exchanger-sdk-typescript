@@ -1,78 +1,59 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { ExampleInputError, printFields, requiredEnv, runExample } from './environment.js'
-import { createClient } from './example-client.js'
-
-const maximumBodyBytes = 1_048_576
+import { connect } from './connection.js'
+import { run, setting, UsageError } from './cli.js'
 
 /**
- * Reads a bounded UTF-8 JSON object from a regular file and returns its original text.
- * @param {string} filename
- * @returns {Promise<string>}
+ * Read one saved request, including original whitespace. Check the open file
+ * and cap the actual read as well, in case the file grows after stat().
  */
-async function readOrderBody(filename: string): Promise<string> {
+async function loadOrder(path: string): Promise<string> {
+    const limit = 1024 * 1024
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
-        // Reject pipes and devices before reading to keep the byte limit useful.
-        const file = await open(filename, constants.O_RDONLY | constants.O_NONBLOCK)
-        try {
-            if (!(await file.stat()).isFile()) {
-                throw new ExampleInputError('The prepared order path must refer to a regular file.')
-            }
-
-            const chunks: Buffer[] = []
-            let bytesRead = 0
-            while (bytesRead <= maximumBodyBytes) {
-                const chunk = Buffer.alloc(Math.min(8192, maximumBodyBytes + 1 - bytesRead))
-                const result = await file.read(chunk)
-                if (result.bytesRead === 0) {
-                    break
-                }
-                bytesRead += result.bytesRead
-                chunks.push(chunk.subarray(0, result.bytesRead))
-            }
-            if (bytesRead > maximumBodyBytes) {
-                throw new ExampleInputError('The prepared order body must be at most 1 MiB.')
-            }
-
-            const body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-                Buffer.concat(chunks, bytesRead),
-            )
-            const input: unknown = JSON.parse(body)
-            if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-                throw new ExampleInputError('The prepared order body must contain a JSON object.')
-            }
-            return body
-        } finally {
-            await file.close()
+        const info = await file.stat()
+        if (!info.isFile() || info.size === 0 || info.size > limit) {
+            throw new UsageError('Supply a nonempty regular JSON file up to 1 MiB.')
         }
-    } catch (error) {
-        if (error instanceof ExampleInputError) {
-            throw error
+        const bytes = Buffer.alloc(limit + 1)
+        let size = 0
+        while (size <= limit) {
+            const chunk = await file.read(bytes, size, bytes.length - size)
+            if (chunk.bytesRead === 0) {
+                break
+            }
+            size += chunk.bytesRead
         }
-        throw new ExampleInputError(
-            'The prepared order file must be readable and contain valid UTF-8 JSON.',
-        )
+        if (size !== info.size) {
+            throw new UsageError('The order file changed during the read.')
+        }
+
+        // Reject malformed UTF-8 and preserve a leading BOM for validation.
+        return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size))
+    } finally {
+        await file.close()
     }
 }
 
-await runExample(async () => {
+/**
+ * Submit one previously saved request with its original operation key.
+ * Enable writes explicitly after confirming the target installation. Check
+ * the replay flag in the response. After a timeout, the outcome may be unknown
+ * and changing the key could create a second order.
+ */
+await run(async () => {
     if (process.env.IEX_SDK_ALLOW_WRITES !== '1') {
-        throw new ExampleInputError('Set IEX_SDK_ALLOW_WRITES=1 to create an order.')
+        throw new UsageError('Creating an order requires IEX_SDK_ALLOW_WRITES=1.')
     }
 
-    const filename = requiredEnv('IEX_SDK_ORDER_BODY_FILE')
-    const key = requiredEnv('IEX_SDK_IDEMPOTENCY_KEY')
-    const body = await readOrderBody(filename)
+    const { exchange } = connect('signed')
+    const key = setting('IEX_SDK_IDEMPOTENCY_KEY')
+    const saved = await loadOrder(setting('IEX_SDK_ORDER_BODY_FILE'))
+    const confirmation = await exchange.submit(saved, key)
 
-    // Retry with this same body and operation key if the server outcome is unknown.
-    const {
-        result: { order },
-        meta,
-        http,
-    } = await createClient(true).orders.create(body, key)
-    printFields({
-        public_id: order.public_id,
-        request_id: meta.request_id,
-        idempotency_replayed: http.headers.get('Idempotency-Replayed') === 'true',
-    })
+    return {
+        public_id: confirmation.data.order.public_id,
+        replayed: confirmation.replayed,
+        request_id: confirmation.meta.request_id,
+    }
 })

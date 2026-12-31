@@ -1,74 +1,97 @@
-# Executable examples
+# Running the TypeScript examples
 
-These TypeScript examples require Node.js 24. Run `pnpm run build:examples`
-from the repository root after installing the development dependencies. The
-command compiles the examples into `.test-build/examples/`. In a separate
-project, import the client from `@iexexchanger/exchanger-sdk` and the verifier
-from `@iexexchanger/exchanger-sdk/webhook`.
+Use Node.js 24 and pnpm 12.21.0 from the repository root. Install development
+dependencies and compile the examples with the SDK sources. Set the test
+installation's origin without the API path.
 
 ```sh
+pnpm install
+pnpm run build:examples
 export IEX_SDK_ORIGIN=https://exchange.example
 node .test-build/examples/01-public-ping.js
 ```
 
-Signed examples read `IEX_SDK_BEARER_TOKEN` and `IEX_SDK_HMAC_SECRET` from your
-local secret source. Set the installation origin without an API path. For a
-local HTTP sandbox, use a numeric loopback origin and set
-`IEX_SDK_ALLOW_INSECURE_LOOPBACK=1`. Run signed examples on the server or in the
-terminal so the credentials stay outside browser bundles.
+For a local HTTP sandbox, use a numeric loopback address and set
+`IEX_SDK_ALLOW_INSECURE_LOOPBACK=1`. [01](01-public-ping.ts) works without
+credentials. [09](09-webhook-receiver.ts) needs only its subscription secret.
+For the other examples, load `IEX_SDK_BEARER_TOKEN` and `IEX_SDK_HMAC_SECRET`
+in a server-side process from your secret store. See [API permissions](../docs/api.md).
 
-| File                     | Task                                        | Additional input                                  |
-| ------------------------ | ------------------------------------------- | ------------------------------------------------- |
-| `01-public-ping.ts`      | Check API availability                      | None                                              |
-| `02-signed-ping.ts`      | Validate Bearer and HMAC v2 credentials     | Signed credentials                                |
-| `03-catalog.ts`          | Read one page of payment systems and routes | Signed credentials                                |
-| `04-quote.ts`            | Quote the exact give amount                 | `IEX_SDK_ROUTE_ID`, `IEX_SDK_AMOUNT`              |
-| `05-order-status.ts`     | Read an order's status and amounts          | `IEX_SDK_ORDER_ID`                                |
-| `06-partner-balance.ts`  | Read the partner balance and payout count   | Partner scope                                     |
-| `07-preflight.ts`        | Inspect eligibility and required fields     | Route ID and amount, optional requisites          |
-| `08-create-order.ts`     | Send a prepared order with a durable key    | Prepared JSON file, key and explicit write switch |
-| `09-webhook-receiver.ts` | Verify incoming HMAC v2 notifications       | A separate webhook subscription secret            |
+## Read data and check eligibility
 
-For example, quote and preflight the same route.
+| Source                                         | Result                                           | Additional settings                  |
+| ---------------------------------------------- | ------------------------------------------------ | ------------------------------------ |
+| [02-signed-ping.ts](02-signed-ping.ts)         | Authentication status and request ID             | None                                 |
+| [03-catalog.ts](03-catalog.ts)                 | A page of payment systems and routes             | None                                 |
+| [04-quote.ts](04-quote.ts)                     | Exact amounts and rate                           | `IEX_SDK_ROUTE_ID`, `IEX_SDK_AMOUNT` |
+| [05-order-status.ts](05-order-status.ts)       | Current state and amounts                        | `IEX_SDK_ORDER_ID`                   |
+| [06-partner-balance.ts](06-partner-balance.ts) | Balances and payout count                        | Partner statistics scope             |
+| [07-preflight.ts](07-preflight.ts)             | Eligibility, missing fields and validation codes | Quote settings and optional accounts |
+| [10-order-pages.ts](10-order-pages.ts)         | Page and order counts, continuation flag         | None                                 |
+| [11-route-fields.ts](11-route-fields.ts)       | Send-side options and conditional requirements   | Route ID and optional selection      |
+
+Choose an enabled route from example 03 and replace the sample ID below.
+Keep the amount as a positive decimal string throughout the workflow.
 
 ```sh
+node .test-build/examples/02-signed-ping.js
+node .test-build/examples/03-catalog.js
 export IEX_SDK_ROUTE_ID=123
 export IEX_SDK_AMOUNT=10.50
 node .test-build/examples/04-quote.js
 node .test-build/examples/07-preflight.js
 ```
 
-Keep money in decimal strings. The preflight example accepts
-`IEX_SDK_FROM_REQUISITE` and `IEX_SDK_TO_REQUISITE`. Check the route's published
-capabilities for other required fields. Obtain a fresh quote after its snapshot
-expires.
+Example 07 obtains its own quote, forwards the snapshot and checks the draft.
+It accepts `IEX_SDK_INCOME_ACCOUNT` and `IEX_SDK_OUTCOME_ACCOUNT` when the
+route needs payment details. Check `can_create_order` even on HTTP success.
 
-## Creating an order
+Example 11 evaluates conditions locally within `fields_in`. Use the key and
+option code from your route. Codes like `007` must stay strings.
 
-Prepare the JSON object after preflight and store its exact UTF-8 bytes with
-a new idempotency key before the first attempt. Point `IEX_SDK_ORDER_BODY_FILE`
-at the saved file and set `IEX_SDK_IDEMPOTENCY_KEY` to the paired key.
+```sh
+IEX_SDK_FIELD_KEY=bank IEX_SDK_FIELD_VALUE=007 node .test-build/examples/11-route-fields.js
+```
+
+## Submit a saved request
+
+**Only [08-create-order.ts](08-create-order.ts) creates an order.** In your
+application complete the draft, run preflight again and resolve any issues.
+When `allowed` and `can_create_order` are both true, call
+`serializeOrder({ ...draft, snapshot: review.data.preflight.snapshot })`.
+Save the returned UTF-8 bytes privately alongside a new idempotency key
+before sending anything.
+
+Set `IEX_SDK_ORDER_BODY_FILE` to the saved file (up to 1 MiB) and
+`IEX_SDK_IDEMPOTENCY_KEY` to its paired key. Confirm the target installation
+before enabling writes for this command.
 
 ```sh
 IEX_SDK_ALLOW_WRITES=1 node .test-build/examples/08-create-order.js
 ```
 
-The program accepts a regular file up to 1 MiB. After a transport failure with
-an unknown outcome, look up the order or retry with the same bytes and key. The
-SDK signs the new HTTP attempt separately. Keep the saved file private because
-it can contain customer details.
+A timeout can leave the result unknown. Look up the order if possible.
+When retrying, reuse the exact bytes and key. Each call to `exchange.submit`
+creates a fresh signature.
 
-## Receiving webhooks
+## Stop and resume a history scan
 
-Set `IEX_SDK_WEBHOOK_SECRET` to the subscription secret.
+Example 10 uses `for await` to read at most three pages of 25 orders.
+A `break` stops further requests. After committing each page, privately save
+`reply.meta.pagination?.next_cursor`. If `has_more` is true, pass the saved
+cursor to `history.pages` with the original filters, sort and page size.
+
+## Verify a local webhook
+
+Set `IEX_SDK_WEBHOOK_SECRET` to the subscription secret and start the receiver.
 
 ```sh
 node .test-build/examples/09-webhook-receiver.js
 ```
 
-The server defaults to `127.0.0.1:8081`. Set `IEX_SDK_WEBHOOK_LISTEN` to another
-numeric loopback address and port if needed. The handler accepts
-`POST /webhook`, bounds the HTTP headers and body, verifies their signature with
-the original body bytes, and returns the verified event ID and type. In
-production, put the handler behind HTTPS and persist the event ID with a unique
-constraint before processing. Repeated delivery of the same event must be safe.
+Send signed notifications to `POST /webhook` on `127.0.0.1:8081`. Set
+`IEX_SDK_WEBHOOK_LISTEN` for another numeric loopback host and port.
+The handler limits the body to 1 MiB and authenticates the original bytes
+and header values. It responds with only the verified event ID and type.
+In production, use HTTPS and deduplicate the event ID transactionally
+before applying any changes.

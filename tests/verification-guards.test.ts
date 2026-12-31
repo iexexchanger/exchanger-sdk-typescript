@@ -5,12 +5,14 @@ import {
     hasIdentityRequirements,
     hasIdentityVerification,
     hasRequirements,
-    hasUploadIntent,
-} from '../src/api/verification/guards.js'
+} from '../src/models/verification.js'
+import { hasUploadIntent } from '../src/models/verification.js'
 
 const status = { key: 'pending', label: 'Pending', is_final_approved: false }
 
-/** A complete manual form has the nested fields required by the published schema. */
+/**
+ * A complete manual form has the nested fields required by the published schema.
+ */
 function identityRequirements(): Record<string, unknown> {
     return {
         requirements: {
@@ -35,7 +37,9 @@ function identityRequirements(): Record<string, unknown> {
     }
 }
 
-/** A card record may have no public photo URL before review completes. */
+/**
+ * A card record may have no public photo URL before review completes.
+ */
 function cardVerification(): Record<string, unknown> {
     return {
         verification: {
@@ -48,7 +52,9 @@ function cardVerification(): Record<string, unknown> {
     }
 }
 
-/** Intent file metadata is an object even while the upload is pending. */
+/**
+ * Intent file metadata is an object even while the upload is pending.
+ */
 function uploadIntent(): Record<string, unknown> {
     return {
         upload_intent: {

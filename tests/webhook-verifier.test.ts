@@ -15,7 +15,10 @@ const options: WebhookReceiverOptions = {
     nowSeconds: webhookFixture.nowSeconds,
 }
 
-/** Re-sign a synthetic body so shape validation is exercised after HMAC. */
+/**
+ * Re-sign a synthetic body so shape validation is exercised after HMAC.
+ * Use the recorded delivery identity and replace only the digest and signature.
+ */
 function signedHeadersForBody(body: Uint8Array): Record<string, string> {
     const headers = { ...webhookFixture.headers }
     const digest = createHash('sha256').update(body).digest('hex')
@@ -33,7 +36,10 @@ function signedHeadersForBody(body: Uint8Array): Record<string, string> {
     return headers
 }
 
-/** Verify one changed JSON string against a valid signature for its exact bytes. */
+/**
+ * Verify one changed JSON string against a valid signature for its exact bytes.
+ * The fixture clock excludes expiration as a possible cause of rejection.
+ */
 function verifySignedBody(body: string): ReturnType<typeof verifyWebhook> {
     const bytes = Buffer.from(body, 'utf8')
     return verifyWebhook(bytes, signedHeadersForBody(bytes), options)
@@ -232,4 +238,60 @@ test('rejects invalid UTF-8 and invalid verifier settings without leaking input'
     assert.equal(verifyWebhook(body, webhookFixture.headers, { ...options, maxBodyBytes: 0 }), null)
     assert.equal(verifyWebhook(body, webhookFixture.headers, { ...options, toleranceSeconds: -1 }), null)
     assert.equal(verifyWebhook(body, webhookFixture.headers, { ...options, nowSeconds: Number.NaN }), null)
+})
+
+test('distinct Node header values reject duplicate occurrences and unsupported signature versions', () => {
+    const body = Buffer.from(webhookFixture.body)
+    const headers = Object.fromEntries(
+        Object.entries(webhookFixture.headers).map(([name, value]) => [name, [value]]),
+    )
+    assert.ok(verifyWebhook(body, headers, options))
+    for (const name of Object.keys(headers).filter((name) => name.startsWith('X-Webhook-'))) {
+        const field = webhookFixture.headers[name]
+        assert.ok(field)
+        assert.equal(verifyWebhook(body, { ...headers, [name]: [field, field] }, options), null)
+        const omitted = { ...headers }
+        delete omitted[name]
+        assert.equal(verifyWebhook(body, omitted, options), null)
+    }
+    assert.equal(verifyWebhook(body, { ...headers, 'X-Webhook-Signature-Version': ['v1'] }, options), null)
+})
+
+test('verification accepts exact clock boundaries and rejects duplicate JSON member names', () => {
+    const body = Buffer.from(webhookFixture.body)
+    for (const offset of [-300, 300]) {
+        assert.ok(
+            verifyWebhook(body, webhookFixture.headers, {
+                ...options,
+                nowSeconds: webhookFixture.nowSeconds + offset,
+            }),
+        )
+    }
+    assert.equal(
+        verifySignedBody(webhookFixture.body.replace('"from_status":2', '"from_status":3,"from_status":2')),
+        null,
+    )
+})
+
+test('the default webhook budget includes exactly one MiB of authenticated bytes', () => {
+    const document = Buffer.from(webhookFixture.body)
+    const body = Buffer.alloc(1_048_576, 32)
+    document.copy(body)
+    assert.ok(verifyWebhook(body, signedHeadersForBody(body), options))
+})
+
+test('delivery bytes retain their original range despite caller-defined conversion methods', () => {
+    let conversions = 0
+    const input = Buffer.from(webhookFixture.body)
+    Object.defineProperty(input, 'valueOf', {
+        value: () => {
+            conversions++
+            return Uint8Array.of(0)
+        },
+    })
+    const event = verifyWebhook(input, webhookFixture.headers, options)
+    assert.equal(conversions, 0)
+    assert.equal(event?.id, webhookFixture.headers['X-Webhook-Event-Id'])
+    Object.defineProperty(input, 'byteLength', { value: 1 })
+    assert.equal(verifyWebhook(input, webhookFixture.headers, { ...options, maxBodyBytes: 1 }), null)
 })

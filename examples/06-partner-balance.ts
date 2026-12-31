@@ -1,13 +1,15 @@
-import { printFields, runExample } from './environment.js'
-import { createClient } from './example-client.js'
+import { connect } from './connection.js'
+import { run } from './cli.js'
 
-await runExample(async () => {
-    const { result } = await createClient(true).partner.statistics()
+/**
+ * Read partner statistics with a token that has the statistics scope.
+ * Both balances share the reported currency. The payout total counts
+ * requests and should never be treated as an amount.
+ */
+await run(async () => {
+    const { partners } = connect('signed')
+    const report = await partners.statistics()
+    const { currency, available, hold } = report.data.balance
 
-    printFields({
-        available: result.balance.available,
-        hold: result.balance.hold,
-        currency: result.balance.currency,
-        payouts: result.statistics.payouts.total,
-    })
+    return { currency, available, hold, payouts: report.data.statistics.payouts.total }
 })

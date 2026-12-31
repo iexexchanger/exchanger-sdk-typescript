@@ -13,15 +13,17 @@ const requiredFiles = new Set([
     'README.md',
     'CHANGELOG.md',
     'LICENSE',
-    'docs/quickstart.ru.md',
-    'docs/integration-testing.md',
+    'docs/api.md',
+    'docs/workflows.md',
     'dist/index.js',
     'dist/index.d.ts',
     'dist/webhook-verifier.js',
     'dist/webhook-verifier.d.ts',
 ])
 
-/** Run a local build tool without a shell, retaining its failure diagnostics. */
+/**
+ * Run a local build tool without a shell, retaining its failure diagnostics.
+ */
 function run(command, args, cwd) {
     const result = spawnSync(command, args, {
         cwd,
@@ -38,7 +40,9 @@ function run(command, args, cwd) {
     return result.stdout
 }
 
-/** Reject archive paths outside the published allowlist, including private agent files. */
+/**
+ * Reject archive paths outside the published allowlist, including private agent files.
+ */
 function checkArchive(archive) {
     const members = run('tar', ['-tzf', archive], packageRoot).trim().split('\n')
     const files = new Set()
@@ -72,13 +76,7 @@ function checkArchive(archive) {
             `Private or development file in archive: ${member}`,
         )
         assert(
-            relative === 'package.json' ||
-                relative === 'README.md' ||
-                relative === 'CHANGELOG.md' ||
-                relative === 'LICENSE' ||
-                relative === 'docs/quickstart.ru.md' ||
-                relative === 'docs/integration-testing.md' ||
-                relative.startsWith('dist/'),
+            requiredFiles.has(relative) || relative.startsWith('dist/'),
             `File outside package allowlist: ${member}`,
         )
         if (!member.endsWith('/')) {
@@ -124,14 +122,71 @@ try {
 
     const smoke = `
         import assert from 'node:assert/strict'
-        import { Client } from '@iexexchanger/exchanger-sdk'
+        import { Exchanger, isFieldRequired, serializeOrder, serializePayout } from '@iexexchanger/exchanger-sdk'
         import { verifyWebhook } from '@iexexchanger/exchanger-sdk/webhook'
 
-        const client = new Client({ origin: 'https://exchange.example' })
-        assert.equal(typeof client.platform.ping, 'function')
+        const client = new Exchanger({ origin: 'https://exchange.example' })
+        assert.equal(typeof client.system.check, 'function')
         assert.equal(typeof verifyWebhook, 'function')
+        assert.equal(client.notifications.verifyWebhook, verifyWebhook)
+        const order = { route_id: 7, amount: '10.00' }
+        const payout = { currency_id: 7, wallet: 'synthetic-wallet', amount: '4.500' }
+        assert.equal(serializeOrder(order), JSON.stringify(order))
+        assert.equal(serializePayout(payout), JSON.stringify(payout))
+        assert.equal(isFieldRequired({ key: 'office', type: 'select', required: true }, {}), true)
+        assert.equal(typeof client.history.pages, 'function')
+        assert.equal(typeof client.payments.attachReceipt, 'function')
+        assert.equal(typeof client.payouts.preview, 'function')
     `
     run(process.execPath, ['--input-type=module', '--eval', smoke], consumer)
+
+    // Typecheck against installed declarations without resolving the local src/
+    // tree. Node's declarations come from this SDK's pinned development tools.
+    writeFileSync(
+        join(consumer, 'consumer.mts'),
+        smoke +
+            `
+        import type { OrderInput, QuoteInput, Order } from '@iexexchanger/exchanger-sdk'
+        const pricing: QuoteInput = { route_id: 1, amount: '10.50' }
+        const quote = await client.exchange.quote(pricing)
+        const input: OrderInput = { ...pricing, snapshot: quote.data.snapshot }
+        const eligibility = await client.exchange.preflight(input)
+        const ready: boolean = eligibility.data.preflight.can_create_order
+        assert.equal(typeof ready, 'boolean')
+        for await (const page of client.history.pages({pagination: 'cursor'}, {maxPages: 2})) {
+            const item: Order | undefined = page.data[0]
+            if (item) {
+                const { data } = await client.payments.instructions(item.public_id)
+                const instructions = data.payment_instructions
+                if (instructions.mode === 'checkout' && instructions.details) {
+                    const destination: string = instructions.details.checkout_url
+                    assert.equal(typeof destination, 'string')
+                }
+            }
+        }
+    `,
+    )
+    run(
+        'tsc',
+        [
+            '--strict',
+            '--exactOptionalPropertyTypes',
+            '--noUncheckedIndexedAccess',
+            '--noEmit',
+            '--module',
+            'NodeNext',
+            '--target',
+            'ES2024',
+            '--lib',
+            'ES2024',
+            '--typeRoots',
+            join(packageRoot, 'node_modules', '@types'),
+            '--types',
+            'node',
+            'consumer.mts',
+        ],
+        consumer,
+    )
     process.stdout.write(`Package archive and consumer imports passed (${fileCount} files).\n`)
 } finally {
     rmSync(temporaryRoot, { recursive: true, force: true })

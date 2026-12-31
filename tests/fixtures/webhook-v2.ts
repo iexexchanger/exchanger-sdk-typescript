@@ -1,4 +1,7 @@
-/** Synthetic compact v2 delivery signed by JPcoin's WebhookSigner. */
+/**
+ * Synthetic compact v2 delivery signed by the API server.
+ * The timestamp and secret are fixed to allow byte-for-byte offline verification.
+ */
 export const webhookFixture: {
     readonly secret: string
     readonly nowSeconds: number

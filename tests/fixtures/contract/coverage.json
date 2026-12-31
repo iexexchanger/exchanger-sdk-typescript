@@ -1,235 +1,87 @@
 {
   "getPing": {
-    "service": "platform",
-    "method": "ping"
-  },
-  "getPublicContracts": {
-    "service": "platform",
-    "method": "publicContracts"
-  },
-  "getPublicContractsByContract": {
-    "service": "platform",
-    "method": "publicContract"
-  },
-  "getPublicSchemas": {
-    "service": "platform",
-    "method": "publicSchemas"
-  },
-  "getPublicSchemasBySchema": {
-    "service": "platform",
-    "method": "publicSchema"
+    "service": "system",
+    "method": "check"
   },
   "getPrivatePing": {
-    "service": "platform",
-    "method": "privatePing"
+    "service": "system",
+    "method": "authenticate"
   },
   "getPrivateHealthClient": {
-    "service": "platform",
-    "method": "clientHealth"
-  },
-  "getPrivateContracts": {
-    "service": "platform",
-    "method": "contracts"
-  },
-  "getPrivateContractsByContract": {
-    "service": "platform",
-    "method": "contract"
-  },
-  "getPrivateSchemas": {
-    "service": "platform",
-    "method": "schemas"
-  },
-  "getPrivateSchemasBySchema": {
-    "service": "platform",
-    "method": "schema"
+    "service": "system",
+    "method": "health"
   },
   "getPrivateScopes": {
-    "service": "platform",
+    "service": "system",
     "method": "scopes"
   },
   "getPrivateUsage": {
-    "service": "platform",
+    "service": "system",
     "method": "usage"
   },
-  "getPrivateWebhooks": {
-    "service": "webhooks",
-    "method": "list"
+  "getPublicContracts": {
+    "service": "registry",
+    "method": "publicContracts"
   },
-  "postPrivateWebhooks": {
-    "service": "webhooks",
-    "method": "create"
+  "getPublicContractsByContract": {
+    "service": "registry",
+    "method": "publicContract"
   },
-  "postPrivateWebhooksTest": {
-    "service": "webhooks",
-    "method": "test"
+  "getPublicSchemas": {
+    "service": "registry",
+    "method": "publicSchemas"
   },
-  "getPrivateWebhooksEvents": {
-    "service": "webhooks",
-    "method": "listEvents"
+  "getPublicSchemasBySchema": {
+    "service": "registry",
+    "method": "publicSchema"
   },
-  "getPrivateWebhooksEventsByEvent": {
-    "service": "webhooks",
-    "method": "getEvent"
+  "getPrivateContracts": {
+    "service": "registry",
+    "method": "contracts"
   },
-  "getPrivateWebhooksDeliveries": {
-    "service": "webhooks",
-    "method": "listDeliveries"
+  "getPrivateContractsByContract": {
+    "service": "registry",
+    "method": "contract"
   },
-  "getPrivateWebhooksDeliveriesByDelivery": {
-    "service": "webhooks",
-    "method": "getDelivery"
+  "getPrivateSchemas": {
+    "service": "registry",
+    "method": "schemas"
   },
-  "postPrivateWebhooksDeliveriesByDeliveryRetry": {
-    "service": "webhooks",
-    "method": "retryDelivery"
-  },
-  "getPrivateWebhooksByWebhook": {
-    "service": "webhooks",
-    "method": "get"
-  },
-  "patchPrivateWebhooksByWebhook": {
-    "service": "webhooks",
-    "method": "update"
-  },
-  "deletePrivateWebhooksByWebhook": {
-    "service": "webhooks",
-    "method": "delete"
-  },
-  "postPrivateWebhooksByWebhookRotateSecret": {
-    "service": "webhooks",
-    "method": "rotateSecret"
-  },
-  "getPrivateClient": {
-    "service": "account",
-    "method": "profile"
-  },
-  "getPrivateReviews": {
-    "service": "account",
-    "method": "reviews"
-  },
-  "postPrivateReviews": {
-    "service": "account",
-    "method": "createReview"
-  },
-  "getPrivatePartner": {
-    "service": "partner",
-    "method": "profile"
-  },
-  "getPrivatePartnerStatistics": {
-    "service": "partner",
-    "method": "statistics"
-  },
-  "getPrivatePartnerReferrals": {
-    "service": "partner",
-    "method": "referrals"
-  },
-  "getPrivatePartnerExchanges": {
-    "service": "partner",
-    "method": "exchanges"
-  },
-  "getPrivatePartnerPayoutMethods": {
-    "service": "partner",
-    "method": "payoutMethods"
-  },
-  "getPrivatePartnerPayouts": {
-    "service": "partner",
-    "method": "payouts"
-  },
-  "getPrivatePartnerPayoutsByPayout": {
-    "service": "partner",
-    "method": "payout"
-  },
-  "postPrivatePartnerPayouts": {
-    "service": "partner",
-    "method": "createPayout"
-  },
-  "postPrivatePartnerPayoutsPreview": {
-    "service": "partner",
-    "method": "previewPayout"
-  },
-  "getPrivateExchangeOrdersByOrderVerifications": {
-    "service": "verification",
-    "method": "forOrder"
-  },
-  "postPrivateExchangeOrdersByOrderVerificationsSubmit": {
-    "service": "verification",
-    "method": "submitForOrder"
-  },
-  "postPrivateFilesUploadIntents": {
-    "service": "verification",
-    "method": "createUploadIntent"
-  },
-  "getPrivateFilesUploadIntentsByIntent": {
-    "service": "verification",
-    "method": "uploadIntent"
-  },
-  "postPrivateFilesUploadIntentsByIntentCommit": {
-    "service": "verification",
-    "method": "commitUploadIntent"
-  },
-  "getPrivateVerificationsRequirements": {
-    "service": "verification",
-    "method": "requirements"
-  },
-  "getPrivateVerificationsIdentity": {
-    "service": "verification",
-    "method": "identityRequirements"
-  },
-  "postPrivateVerificationsIdentity": {
-    "service": "verification",
-    "method": "createIdentity"
-  },
-  "getPrivateVerificationsIdentityByVerification": {
-    "service": "verification",
-    "method": "identity"
-  },
-  "getPrivateVerificationsIdentityByVerificationActions": {
-    "service": "verification",
-    "method": "identityActions"
-  },
-  "postPrivateVerificationsCards": {
-    "service": "verification",
-    "method": "createCard"
-  },
-  "getPrivateVerificationsCardsByVerification": {
-    "service": "verification",
-    "method": "card"
-  },
-  "getPrivateVerificationsCardsByVerificationActions": {
-    "service": "verification",
-    "method": "cardActions"
+  "getPrivateSchemasBySchema": {
+    "service": "registry",
+    "method": "schema"
   },
   "getPrivateExchangePaymentSystems": {
-    "service": "exchange",
+    "service": "catalog",
     "method": "paymentSystems"
   },
   "getPrivateExchangeRoutes": {
-    "service": "exchange",
+    "service": "catalog",
     "method": "routes"
   },
   "getPrivateExchangeRoutesByRoute": {
-    "service": "exchange",
+    "service": "catalog",
     "method": "route"
   },
   "getPrivateExchangeRoutesDetails": {
-    "service": "exchange",
-    "method": "routeDetailsBySelector"
+    "service": "catalog",
+    "method": "resolve"
   },
   "getPrivateExchangeRoutesByRouteDetails": {
-    "service": "exchange",
-    "method": "routeDetails"
+    "service": "catalog",
+    "method": "details"
   },
   "getPrivateExchangeRoutesByRouteCapabilities": {
-    "service": "exchange",
-    "method": "routeCapabilities"
+    "service": "catalog",
+    "method": "capabilities"
   },
   "getPrivateExchangeRoutesByFromByToDetails": {
-    "service": "exchange",
-    "method": "routeDetailsByCurrencyIDs"
+    "service": "catalog",
+    "method": "pairDetails"
   },
   "getPrivateExchangeRoutesByFromByToCapabilities": {
-    "service": "exchange",
-    "method": "routeCapabilitiesByCurrencyIDs"
+    "service": "catalog",
+    "method": "pairCapabilities"
   },
   "postPrivateExchangeQuotes": {
     "service": "exchange",
@@ -239,37 +91,17 @@
     "service": "exchange",
     "method": "simulate"
   },
-  "postPrivateExchangeRouteFieldFiles": {
-    "service": "exchange",
-    "method": "uploadRouteFieldFile"
-  },
-  "getPublicOrdersStatuses": {
-    "service": "orders",
-    "method": "publicStatuses"
-  },
-  "getPrivateOrdersStatuses": {
-    "service": "orders",
-    "method": "privateStatuses"
-  },
-  "getPrivateOrders": {
-    "service": "orders",
-    "method": "list"
-  },
-  "getPrivateOrdersByOrder": {
-    "service": "orders",
-    "method": "getAccountOrder"
-  },
   "postPrivateExchangeOrdersPreflight": {
-    "service": "orders",
+    "service": "exchange",
     "method": "preflight"
   },
   "postPrivateExchangeOrders": {
-    "service": "orders",
-    "method": "create"
+    "service": "exchange",
+    "method": "submit"
   },
   "getPrivateExchangeOrdersByOrder": {
     "service": "orders",
-    "method": "get"
+    "method": "find"
   },
   "deletePrivateExchangeOrdersByOrder": {
     "service": "orders",
@@ -291,28 +123,196 @@
     "service": "orders",
     "method": "cancel"
   },
-  "getPrivateExchangeOrdersByOrderPaymentInstructions": {
-    "service": "orders",
-    "method": "paymentInstructions"
-  },
-  "postPrivateExchangeOrdersByOrderPaymentInstructions": {
-    "service": "orders",
-    "method": "preparePaymentInstructions"
-  },
   "getPrivateExchangeOrdersByOrderStatusSummary": {
     "service": "orders",
-    "method": "statusSummary"
+    "method": "summary"
+  },
+  "getPublicOrdersStatuses": {
+    "service": "history",
+    "method": "publicStatuses"
+  },
+  "getPrivateOrdersStatuses": {
+    "service": "history",
+    "method": "statuses"
+  },
+  "getPrivateOrders": {
+    "service": "history",
+    "method": "list"
+  },
+  "getPrivateOrdersByOrder": {
+    "service": "history",
+    "method": "get"
+  },
+  "getPrivateExchangeOrdersByOrderPaymentInstructions": {
+    "service": "payments",
+    "method": "instructions"
+  },
+  "postPrivateExchangeOrdersByOrderPaymentInstructions": {
+    "service": "payments",
+    "method": "prepare"
   },
   "getPrivateExchangeOrdersByOrderPaymentStatus": {
-    "service": "orders",
-    "method": "paymentStatus"
+    "service": "payments",
+    "method": "status"
   },
   "getPrivateExchangeOrdersByOrderReceipts": {
-    "service": "orders",
+    "service": "payments",
     "method": "receipts"
   },
   "postPrivateExchangeOrdersByOrderReceipts": {
-    "service": "orders",
+    "service": "payments",
     "method": "attachReceipt"
+  },
+  "getPrivateExchangeOrdersByOrderVerifications": {
+    "service": "verification",
+    "method": "forOrder"
+  },
+  "postPrivateExchangeOrdersByOrderVerificationsSubmit": {
+    "service": "verification",
+    "method": "submit"
+  },
+  "getPrivateVerificationsRequirements": {
+    "service": "verification",
+    "method": "requirements"
+  },
+  "getPrivateVerificationsIdentity": {
+    "service": "verification",
+    "method": "identityForm"
+  },
+  "postPrivateVerificationsIdentity": {
+    "service": "verification",
+    "method": "submitIdentity"
+  },
+  "getPrivateVerificationsIdentityByVerification": {
+    "service": "verification",
+    "method": "identity"
+  },
+  "getPrivateVerificationsIdentityByVerificationActions": {
+    "service": "verification",
+    "method": "identityActions"
+  },
+  "postPrivateVerificationsCards": {
+    "service": "verification",
+    "method": "submitCard"
+  },
+  "getPrivateVerificationsCardsByVerification": {
+    "service": "verification",
+    "method": "card"
+  },
+  "getPrivateVerificationsCardsByVerificationActions": {
+    "service": "verification",
+    "method": "cardActions"
+  },
+  "postPrivateFilesUploadIntents": {
+    "service": "files",
+    "method": "begin"
+  },
+  "getPrivateFilesUploadIntentsByIntent": {
+    "service": "files",
+    "method": "status"
+  },
+  "postPrivateFilesUploadIntentsByIntentCommit": {
+    "service": "files",
+    "method": "commit"
+  },
+  "postPrivateExchangeRouteFieldFiles": {
+    "service": "files",
+    "method": "attachField"
+  },
+  "getPrivateClient": {
+    "service": "account",
+    "method": "profile"
+  },
+  "getPrivateReviews": {
+    "service": "account",
+    "method": "reviews"
+  },
+  "postPrivateReviews": {
+    "service": "account",
+    "method": "review"
+  },
+  "getPrivatePartner": {
+    "service": "partners",
+    "method": "profile"
+  },
+  "getPrivatePartnerStatistics": {
+    "service": "partners",
+    "method": "statistics"
+  },
+  "getPrivatePartnerReferrals": {
+    "service": "partners",
+    "method": "referrals"
+  },
+  "getPrivatePartnerExchanges": {
+    "service": "partners",
+    "method": "exchanges"
+  },
+  "getPrivatePartnerPayoutMethods": {
+    "service": "payouts",
+    "method": "methods"
+  },
+  "getPrivatePartnerPayouts": {
+    "service": "payouts",
+    "method": "list"
+  },
+  "getPrivatePartnerPayoutsByPayout": {
+    "service": "payouts",
+    "method": "get"
+  },
+  "postPrivatePartnerPayouts": {
+    "service": "payouts",
+    "method": "request"
+  },
+  "postPrivatePartnerPayoutsPreview": {
+    "service": "payouts",
+    "method": "preview"
+  },
+  "getPrivateWebhooks": {
+    "service": "subscriptions",
+    "method": "list"
+  },
+  "postPrivateWebhooks": {
+    "service": "subscriptions",
+    "method": "subscribe"
+  },
+  "postPrivateWebhooksTest": {
+    "service": "subscriptions",
+    "method": "test"
+  },
+  "getPrivateWebhooksByWebhook": {
+    "service": "subscriptions",
+    "method": "get"
+  },
+  "patchPrivateWebhooksByWebhook": {
+    "service": "subscriptions",
+    "method": "update"
+  },
+  "deletePrivateWebhooksByWebhook": {
+    "service": "subscriptions",
+    "method": "unsubscribe"
+  },
+  "postPrivateWebhooksByWebhookRotateSecret": {
+    "service": "subscriptions",
+    "method": "rotateSecret"
+  },
+  "getPrivateWebhooksEvents": {
+    "service": "notifications",
+    "method": "events"
+  },
+  "getPrivateWebhooksEventsByEvent": {
+    "service": "notifications",
+    "method": "event"
+  },
+  "getPrivateWebhooksDeliveries": {
+    "service": "notifications",
+    "method": "deliveries"
+  },
+  "getPrivateWebhooksDeliveriesByDelivery": {
+    "service": "notifications",
+    "method": "delivery"
+  },
+  "postPrivateWebhooksDeliveriesByDeliveryRetry": {
+    "service": "notifications",
+    "method": "retry"
   }
 }

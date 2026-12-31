@@ -1,24 +1,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import test from 'node:test'
-import {
-    AccountService,
-    ExchangeService,
-    OrdersService,
-    PartnerService,
-    PlatformService,
-    VerificationService,
-    WebhooksService,
-} from '../src/api/index.js'
-import type { PublicApiResponse, RequestWriteOptions } from '../src/api/index.js'
-import type { RequestOptions } from '../src/api/contracts/protocol.js'
-import type { HttpMethod, RequestExecutor } from '../src/internal/transport.js'
-import { Upload } from '../src/upload.js'
+import { Exchanger, ApiError, Upload, verifyWebhook } from '../src/index.js'
+import { listen, meta, secret, token, expectedSignature } from './support/http.js'
+import { webhookFixture } from './fixtures/webhook-v2.js'
 
-interface Operation {
-    readonly method: HttpMethod
+/**
+ * Contract fields used for independent verification of the actual HTTP request.
+ */
+interface Endpoint {
+    readonly method: string
     readonly path: string
     readonly sample_path: string
     readonly path_parameters: Readonly<Record<string, string | number>>
@@ -28,176 +20,161 @@ interface Operation {
     readonly requires_key: boolean
 }
 
+/**
+ * Pinned mapping from one operation ID to its public resource method.
+ */
 interface Binding {
-    readonly service: string
+    readonly service: keyof Exchanger
     readonly method: string
 }
 
-/** Keeps TypeScript's standard `Ids` spelling while sharing the PHP operation map. */
-function typescriptMethod(binding: Binding): string {
-    if (binding.method === 'routeDetailsByCurrencyIDs') return 'routeDetailsByCurrencyIds'
-    if (binding.method === 'routeCapabilitiesByCurrencyIDs') return 'routeCapabilitiesByCurrencyIds'
-    return binding.method
-}
-
-interface CapturedRequest {
-    readonly kind: 'request' | 'upload'
-    readonly method: HttpMethod
-    readonly path: string
-    readonly signed: boolean
-    readonly options: RequestOptions | undefined
-}
-
-const fixtureDirectory = join(process.cwd(), 'tests', 'fixtures', 'contract')
-const operationBytes = readFileSync(join(fixtureDirectory, 'operations.json'))
-const operations = JSON.parse(operationBytes.toString('utf8')) as Record<string, Operation>
-const bindings = JSON.parse(readFileSync(join(fixtureDirectory, 'coverage.json'), 'utf8')) as Record<
-    string,
-    Binding
->
-const fixtureHash = '7cd5331f5a9c889bcd54bf8ac1604390af8ca28f4aff18ecfc695fa6e79cdc17'
-const probe = new Error('The contract request reached the executor.')
+const fixtures = 'tests/fixtures/contract/'
+const bytes = readFileSync(fixtures + 'operations.json')
+const operations: Record<string, Endpoint> = JSON.parse(bytes.toString('utf8'))
+const coverage: Record<string, Binding> = JSON.parse(readFileSync(fixtures + 'coverage.json', 'utf8'))
+const source: { operations_sha256: string; http_operations: number } = JSON.parse(
+    readFileSync(fixtures + 'source.json', 'utf8'),
+)
 const operationKey = 'sdk-contract-operation-01'
-const file = new Upload('fixture.txt', new Uint8Array([1]), 'text/plain')
+const uploadBytes = Uint8Array.of(1, 2, 3, 4)
+const file = new Upload('fixture.txt', uploadBytes, 'text/plain')
 
-/** Captures service dispatch without network access or response decoding. */
-class ProbeExecutor implements RequestExecutor {
-    last: CapturedRequest | undefined
-
-    clear(): void {
-        this.last = undefined
-    }
-
-    readLast(): CapturedRequest | undefined {
-        return this.last
-    }
-
-    request<T>(
-        method: HttpMethod,
-        path: string,
-        signed: boolean,
-        options?: RequestOptions,
-        _validate?: (value: unknown) => boolean,
-    ): Promise<PublicApiResponse<T>> {
-        this.last = { kind: 'request', method, path, signed, options }
-        return Promise.reject(probe)
-    }
-
-    upload<T>(
-        path: string,
-        _file: Upload,
-        options?: RequestWriteOptions,
-        _validate?: (value: unknown) => boolean,
-    ): Promise<PublicApiResponse<T>> {
-        this.last = { kind: 'upload', method: 'POST', path, signed: true, options }
-        return Promise.reject(probe)
-    }
-}
-
-/** Resolves path placeholders in their URL order, independent of object-key order. */
-function pathArguments(operation: Operation): Array<string | number> {
-    return [...operation.path.matchAll(/\{([^}]+)\}/gu)].map((match) => {
-        const name = match[1]
-        assert(name !== undefined)
-        const value = operation.path_parameters[name]
-        assert(value !== undefined, `Missing fixture value for path parameter ${name}.`)
+/**
+ * Bind positional path values in template order and provide a valid synthetic
+ * payload for each operation that requires structured input or an upload.
+ */
+function sample(endpoint: Endpoint, binding: Binding): unknown[] {
+    const path = [...endpoint.path.matchAll(/\{(\w+)\}/gu)].map((match) => {
+        const field = match[1]
+        assert.ok(field)
+        const value = endpoint.path_parameters[field]
+        assert.notEqual(value, undefined)
         return value
     })
-}
-
-/** Supplies only the additional valid input needed to reach the executor. */
-function argumentsFor(operation: Operation, binding: Binding): unknown[] {
-    const path = pathArguments(operation)
-    const method = `${binding.service}.${binding.method}`
-
-    switch (method) {
-        case 'account.createReview':
-            return [{ name: 'Fixture', text: 'Synthetic review', tracking_id: 'sdk-fixture' }]
-        case 'exchange.routeDetailsBySelector':
+    switch (binding.service + '.' + binding.method) {
+        case 'account.review':
+            return [{ name: 'Fixture', text: 'Synthetic review', tracking_id: 'sdk-test' }]
+        case 'catalog.resolve':
+        case 'verification.requirements':
             return [{ route_id: 101 }]
         case 'exchange.quote':
-            return [{ route_id: 101, amount: '10' }]
         case 'exchange.simulate':
-        case 'orders.preflight':
-            return [{ route_id: 101, amount: '10' }]
-        case 'exchange.uploadRouteFieldFile':
-            return [...path, file]
-        case 'orders.create':
-            return ['{"route_id":101,"amount":"10"}', operationKey]
+        case 'exchange.preflight':
+            return [{ route_id: 101, amount: '10.00' }]
+        case 'exchange.submit':
+            return [{ route_id: 101, amount: '10.00' }, operationKey]
         case 'orders.confirm':
             return [...path, { type: 'paid' }]
-        case 'orders.attachReceipt':
+        case 'payments.attachReceipt':
             return [...path, file, operationKey]
-        case 'partner.previewPayout':
+        case 'payouts.preview':
             return [{ currency_id: 101, wallet: 'synthetic-wallet', amount: '10' }]
-        case 'partner.createPayout':
+        case 'payouts.request':
             return [{ currency_id: 101, wallet: 'synthetic-wallet', amount: '10' }, operationKey]
-        case 'verification.createUploadIntent':
+        case 'files.begin':
             return [{ purpose: 'identity_verification' }]
-        case 'verification.commitUploadIntent':
+        case 'files.attachField':
+        case 'files.commit':
             return [...path, file]
-        case 'verification.createIdentity':
+        case 'verification.submitIdentity':
             return [{ fields: {} }]
-        case 'verification.createCard':
+        case 'verification.submitCard':
             return [{ card_number: 'synthetic-card', file_intent: 'synthetic-intent' }]
-        case 'verification.submitForOrder':
+        case 'verification.submit':
             return [...path, { identity: { fields: {} } }]
-        case 'webhooks.create':
+        case 'subscriptions.subscribe':
             return [{ name: 'Fixture', url: 'https://receiver.example/hook', events: ['api.test'] }]
-        case 'webhooks.update':
+        case 'subscriptions.update':
             return [...path, { name: 'Updated fixture' }]
         default:
             return path
     }
 }
 
-test('all pinned API operations dispatch the documented method, path, auth mode, and body kind', async () => {
-    assert.equal(createHash('sha256').update(operationBytes).digest('hex'), fixtureHash)
-    assert.equal(Object.keys(operations).length, 79)
-    assert.deepEqual(Object.keys(bindings).sort(), Object.keys(operations).sort())
+test('the root client verifies signed incoming events without using REST credentials', () => {
+    const client = new Exchanger({ origin: 'https://exchange.example' })
+    assert.equal(client.notifications.verifyWebhook, verifyWebhook)
+    const event = client.notifications.verifyWebhook(
+        Buffer.from(webhookFixture.body),
+        webhookFixture.headers,
+        { secret: webhookFixture.secret, nowSeconds: webhookFixture.nowSeconds },
+    )
+    assert.equal(event?.id, webhookFixture.headers['X-Webhook-Event-Id'])
+})
 
-    const executor = new ProbeExecutor()
-    const services: Record<string, object> = {
-        platform: new PlatformService(executor),
-        exchange: new ExchangeService(executor),
-        orders: new OrdersService(executor),
-        verification: new VerificationService(executor),
-        account: new AccountService(executor),
-        partner: new PartnerService(executor),
-        webhooks: new WebhooksService(executor),
-    }
-
-    for (const [operationId, operation] of Object.entries(operations)) {
-        const binding = bindings[operationId]
-        assert(binding !== undefined, `Missing service binding for ${operationId}.`)
-        const service = services[binding.service]
-        assert(service !== undefined, `Unknown service for ${operationId}.`)
-        const candidate: unknown = Reflect.get(service, typescriptMethod(binding))
-        assert(typeof candidate === 'function', `${operationId} has no named public method.`)
-
-        executor.clear()
-        const args = argumentsFor(operation, binding)
-        await assert.rejects(
-            Promise.resolve().then(() => Reflect.apply(candidate, service, args)),
-            (error: unknown) => error === probe,
-            operationId,
-        )
-
-        const sent = executor.readLast()
-        assert(sent !== undefined, `${operationId} did not dispatch.`)
-        assert.equal(sent.method, operation.method, operationId)
-        assert.equal(sent.path, operation.sample_path, operationId)
-        assert.equal(sent.signed, operation.signed, operationId)
-        assert.equal(sent.kind === 'upload', operation.content_type === 'multipart/form-data', operationId)
-
-        if (operation.body_required && sent.kind === 'request') {
-            assert(
-                sent.options?.body !== undefined || sent.options?.rawJson !== undefined,
-                `${operationId} omitted its required JSON body.`,
+test('every pinned endpoint reaches the right wire operation through the root client', async (t) => {
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), source.operations_sha256)
+    assert.equal(Object.keys(operations).length, source.http_operations)
+    assert.deepEqual(Object.keys(coverage).sort(), Object.keys(operations).sort())
+    const captured: Array<{
+        method: string | undefined
+        url: string | undefined
+        headers: import('node:http').IncomingHttpHeaders
+        body: Buffer
+    }> = []
+    const origin = await listen(t, (request, response) => {
+        const chunks: Buffer[] = []
+        request.on('data', (chunk: Buffer) => chunks.push(chunk))
+        request.on('end', () => {
+            captured.push({
+                method: request.method,
+                url: request.url,
+                headers: request.headers,
+                body: Buffer.concat(chunks),
+            })
+            response.writeHead(422, { 'Content-Type': 'application/json' })
+            response.end(
+                JSON.stringify({
+                    state: 1,
+                    message: 'Fixture',
+                    code: 422,
+                    error: { code: 'validation_failed', details: {} },
+                    meta,
+                }),
             )
-        }
-        if (operation.requires_key) {
-            assert.equal(sent.options?.idempotencyKey, operationKey, operationId)
+        })
+    })
+    const client = new Exchanger({ origin, credentials: { token, secret }, allowInsecureLoopback: true })
+    for (const [id, endpoint] of Object.entries(operations)) {
+        const binding = coverage[id]
+        assert.ok(binding, id)
+        const resource = client[binding.service]
+        assert.ok(resource, id)
+        const method: unknown = Reflect.get(resource, binding.method)
+        assert.ok(typeof method === 'function', id)
+        await assert.rejects(
+            async () => Reflect.apply(method, resource, sample(endpoint, binding)),
+            ApiError,
+            id,
+        )
+        assert.equal(captured.length, 1, id)
+        const request = captured.pop()
+        assert.ok(request, id)
+        const [path, query = ''] = (request.url ?? '').split('?')
+        assert.equal(request.method, endpoint.method, id)
+        assert.equal(path, '/api/v3' + endpoint.sample_path, id)
+        const headers = request.headers
+        const multipart = endpoint.content_type === 'multipart/form-data'
+        assert.equal(headers.authorization, endpoint.signed ? 'Bearer ' + token : undefined, id)
+        assert.equal(headers['idempotency-key'], endpoint.requires_key ? operationKey : undefined, id)
+        assert.equal(headers['content-type']?.split(';')[0], endpoint.content_type ?? undefined, id)
+        if (multipart) assert.ok(request.body.includes(Buffer.from(uploadBytes)), id)
+        if (endpoint.body_required) assert.ok(request.body.length > 0, id)
+        if (endpoint.content_type === null) assert.equal(request.body.length, 0, id)
+        if (endpoint.signed) {
+            assert.equal(
+                headers['x-api-signature'],
+                expectedSignature(
+                    endpoint.method,
+                    path,
+                    query,
+                    multipart ? uploadBytes : request.body,
+                    headers,
+                ),
+                id,
+            )
+        } else {
+            assert.equal(headers['x-api-signature'], undefined, id)
         }
     }
 })

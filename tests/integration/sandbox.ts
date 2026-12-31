@@ -3,9 +3,12 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { dirname, join } from 'node:path'
-import { Client, Upload } from '../../src/index.js'
+import { Exchanger, Upload } from '../../src/index.js'
 
-/** Synthetic partner metadata emitted by JPcoin's private sandbox fixture. */
+/**
+ * Synthetic partner data supplied by the local integration runner.
+ * Each suite uses a separate account so a write cannot affect another suite.
+ */
 export interface SandboxCredentials {
     readonly partner: string
     readonly owner_id: number
@@ -20,9 +23,11 @@ export interface SandboxCredentials {
     readonly webhooks: Readonly<Record<'v2', Readonly<{ id: string; secret: string }>>>
 }
 
-/** One deliberately opted-in, loopback-only partner scenario. */
+/**
+ * One deliberately opted-in, loopback-only partner scenario.
+ */
 export interface SandboxScenario {
-    readonly client: Client
+    readonly client: Exchanger
     readonly credentials: SandboxCredentials
     readonly credentialsPath: string
     readonly operator: readonly string[]
@@ -32,12 +37,16 @@ export interface SandboxScenario {
     readonly captureFile: string
 }
 
-/** Checks an unknown value before interpreting fixture fields. */
+/**
+ * Checks an unknown value before interpreting fixture fields.
+ */
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Accepts only non-empty command arguments for the sandbox operator. */
+/**
+ * Accepts only non-empty command arguments for the sandbox operator.
+ */
 function isCommand(value: unknown): value is string[] {
     return (
         Array.isArray(value) &&
@@ -46,7 +55,9 @@ function isCommand(value: unknown): value is string[] {
     )
 }
 
-/** Limits test writes to a numeric loopback address and a high, explicit port. */
+/**
+ * Limits test writes to a numeric loopback address and a high, explicit port.
+ */
 function sandboxOrigin(): string {
     const value = process.env.IEX_SDK_SANDBOX_ORIGIN
     assert.ok(value, 'IEX_SDK_SANDBOX_ORIGIN is required for sandbox integration')
@@ -77,7 +88,9 @@ function sandboxOrigin(): string {
     return value
 }
 
-/** Validates a fixture without displaying any of its credentials in failures. */
+/**
+ * Validates a fixture without displaying any of its credentials in failures.
+ */
 function readCredentials(path: string): SandboxCredentials {
     assert.equal(statSync(path).mode & 0o077, 0, 'Sandbox credentials must be owner-only')
     const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
@@ -125,7 +138,9 @@ function readCredentials(path: string): SandboxCredentials {
     }
 }
 
-/** Loads an explicitly selected partner and its private operator command. */
+/**
+ * Loads an explicitly selected partner and its private operator command.
+ */
 export function loadSandboxScenario(credentialsPath: string): SandboxScenario {
     const origin = sandboxOrigin()
     const credentials = readCredentials(credentialsPath)
@@ -138,10 +153,9 @@ export function loadSandboxScenario(credentialsPath: string): SandboxScenario {
     assert.ok(cardFile && fieldFile && receiptFile, 'Sandbox upload fixture paths are required')
 
     return {
-        client: new Client({
+        client: new Exchanger({
             origin,
-            bearerToken: credentials.bearer_token,
-            hmacSecret: credentials.hmac_secret,
+            credentials: { token: credentials.bearer_token, secret: credentials.hmac_secret },
             allowInsecureLoopback: true,
         }),
         credentials,
@@ -154,7 +168,9 @@ export function loadSandboxScenario(credentialsPath: string): SandboxScenario {
     }
 }
 
-/** Runs only the isolated fixture operator, with no shell or captured secret output. */
+/**
+ * Runs only the isolated fixture operator, with no shell or captured secret output.
+ */
 export function runSandboxOperator(scenario: SandboxScenario, action: string, ...args: string[]): void {
     const executable = scenario.operator[0]
     assert.ok(executable, 'The sandbox operator executable is missing')
@@ -165,7 +181,9 @@ export function runSandboxOperator(scenario: SandboxScenario, action: string, ..
     assert.equal(result.status, 0, `The sandbox operator action ${action} failed`)
 }
 
-/** Reads immutable synthetic bytes for a signed multipart request. */
+/**
+ * Reads immutable synthetic bytes for a signed multipart request.
+ */
 export function sandboxUpload(path: string, filename: string, contentType: string): Upload {
     const bytes = readFileSync(path)
     assert.ok(bytes.length > 0, 'The synthetic upload fixture is empty')

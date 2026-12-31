@@ -1,6 +1,6 @@
 {
     "name": "@iexexchanger/exchanger-sdk",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "TypeScript SDK for the iEXExchanger Public API v3 and webhook deliveries.",
     "license": "MIT",
     "type": "module",
@@ -31,8 +31,8 @@
     "files": [
         "dist",
         "LICENSE",
-        "docs/quickstart.ru.md",
-        "docs/integration-testing.md",
+        "docs/api.md",
+        "docs/workflows.md",
         "README.md",
         "CHANGELOG.md"
     ],

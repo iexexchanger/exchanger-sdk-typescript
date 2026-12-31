@@ -1,16 +1,20 @@
+import { Exchanger, ProtocolError } from '../src/index.js'
+import { listen, respond, secret, token } from './support/http.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
     isPartnerExchanges,
+    isPartnerProfile,
+    isPartnerReferrals,
+    isPartnerStatistics,
+} from '../src/models/partners.js'
+import {
     isPartnerPayoutCreate,
     isPartnerPayoutDetail,
     isPartnerPayoutMethods,
     isPartnerPayoutPreview,
     isPartnerPayouts,
-    isPartnerProfile,
-    isPartnerReferrals,
-    isPartnerStatistics,
-} from '../src/api/partner/guards.js'
+} from '../src/models/partners.js'
 
 const balance = { available: '0', hold: '0', currency: 'USD' }
 const statistics = {
@@ -61,7 +65,7 @@ const profile = {
 }
 const referral = {
     id: 7,
-    client: { id: 9, name: 'Client', email: 'client@example.test', created_at: null },
+    client: { id: 9, name: 'Synthetic client', email: 'client@example.test', created_at: null },
     orders: { total: 0, completed: 0, last_completed_at: null },
     created_at: null,
 }
@@ -72,7 +76,7 @@ const exchange = {
     reversal_of_id: null,
     bonus: { amount: '0', currency: null, percent: '0' },
     order: { id: 11, public_id: 'order-11', status_id: 1, amount_in: '10', amount_out: '9', rate: null },
-    client: { id: 9, name: 'Client', email: 'client@example.test' },
+    client: { id: 9, name: 'Synthetic client', email: 'client@example.test' },
     available_at: null,
     confirmed_at: null,
     reversed_at: null,
@@ -240,3 +244,56 @@ test('payout details accept historical empty currency while creation requires re
     )
     assert(!isPartnerPayoutCreate({ payout, confirmation_required: true, replayed: false }))
 })
+
+test('payout detail and preview must belong to the requested record and currency', async (t) => {
+    const results = [{ payout, confirmation_required: false }, preview, preview]
+    const origin = await listen(t, (_request, response) => respond(response, results.shift()))
+    const { payouts } = new Exchanger({
+        origin,
+        allowInsecureLoopback: true,
+        credentials: { token, secret },
+    })
+    await assert.rejects(payouts.get(8), ProtocolError)
+    await assert.rejects(payouts.preview({ currency_id: 8, wallet: 'wallet' }), ProtocolError)
+    const input = { currency_id: 7, wallet: 'wallet' }
+    const pending = payouts.preview(input)
+    input.currency_id = 8
+    assert.equal((await pending).data.preview.currency.id, 7)
+})
+
+for (const representation of ['typed', 'saved']) {
+    test(`a ${representation} payout checks the returned currency and accepts a missing historical currency`, async (t) => {
+        const currencies = [{ id: 8 }, { id: 7 }, null]
+        const received: string[] = []
+        const origin = await listen(t, (request, response) => {
+            const chunks: Buffer[] = []
+            request.on('data', (chunk: Buffer) => chunks.push(chunk))
+            request.on('end', () => {
+                received.push(Buffer.concat(chunks).toString('utf8'))
+                const currency = currencies.shift()
+                respond(response, {
+                    payout: { ...payout, amount: { ...payout.amount, base_currency: 'USD' }, currency },
+                    confirmation_required: false,
+                    replayed: currency === null,
+                })
+            })
+        })
+        const { payouts } = new Exchanger({
+            origin,
+            allowInsecureLoopback: true,
+            credentials: { token, secret },
+        })
+        const typed = { currency_id: 7, wallet: 'synthetic', amount: '10.000' }
+        const saved = ' { "currency_id": 7, "wallet":"synthetic", "amount":"10.000" }\n'
+        const input = representation === 'typed' ? typed : saved
+        const expected = representation === 'typed' ? JSON.stringify(typed) : saved
+        const key = 'test-payout-' + representation
+        await assert.rejects(payouts.request(input, key), ProtocolError)
+        const pending = payouts.request(input, key)
+        typed.currency_id = 8
+        assert.equal((await pending).data.payout.currency?.id, 7)
+        typed.currency_id = 7
+        assert.equal((await payouts.request(input, key)).data.payout.currency, null)
+        assert.deepEqual(received, [expected, expected, expected])
+    })
+}

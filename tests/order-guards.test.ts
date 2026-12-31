@@ -1,6 +1,9 @@
+import { Exchanger, ProtocolError } from '../src/index.js'
+import { listen, respond, secret, token } from './support/http.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isOrder, isOrderActionsResult, isOrderPaymentStatus } from '../src/api/orders/guards.js'
+import { isOrder, isOrderActionsResult } from '../src/models/orders.js'
+import { isOrderPaymentStatus, instructionResult, preparationResult } from '../src/models/orders.js'
 
 const state = {
     id: 1,
@@ -206,4 +209,99 @@ test('payment timeline state must be an actual published string, not a coercible
         }),
         false,
     )
+})
+
+test('orders retain a formatted exchange rate alongside exact decimal amounts', () => {
+    const amounts = { ...order.amounts, rate: '1 XTS = 1.25 USD' }
+    assert.ok(isOrder({ ...order, amounts }))
+    assert.ok(!isOrder({ ...order, amounts: { ...amounts, give: 10 } }))
+    assert.ok(!isOrder({ ...order, amounts: { ...amounts, receive: '1e2' } }))
+})
+
+test('payment mode narrows details while preparation never returns a checkout URL', () => {
+    const common = {
+        tracking_id: 'track-12',
+        status: 'ready',
+        payment_expires_at: null,
+        amount: '10.00',
+        currency: 'XTS',
+        network: null,
+    }
+    const checkout = {
+        ...common,
+        mode: 'checkout',
+        details: { checkout_url: 'https://checkout.example/fixture' },
+    }
+    const requisites = {
+        ...common,
+        mode: 'requisites',
+        details: { account: 'fixture', memo: null, bank: null, fields: [] },
+    }
+    for (const instructions of [checkout, requisites]) {
+        assert.ok(instructionResult({ payment_instructions: instructions }))
+        assert.ok(!preparationResult({ payment_instructions: instructions }))
+        assert.ok(preparationResult({ payment_instructions: { ...instructions, details: null } }))
+    }
+    assert.ok(!instructionResult({ payment_instructions: { ...checkout, mode: 'none' } }))
+    assert.ok(!instructionResult({ payment_instructions: { ...checkout, details: requisites.details } }))
+    assert.ok(!instructionResult({ payment_instructions: { ...requisites, details: checkout.details } }))
+})
+
+test('action flags distinguish current availability from permission to perform an action', () => {
+    const base = {
+        status: {},
+        transitions: [],
+        requirements: {
+            identity: {
+                required: false,
+                current: { key: 'not_submitted', label: 'Not submitted', is_final_approved: false },
+                create_endpoint: '/identity',
+            },
+            card: {
+                required: false,
+                current: { key: 'not_submitted', label: 'Not submitted', is_final_approved: false },
+                create_endpoint: '/cards',
+            },
+        },
+    }
+    const cancel = { allowed: true, authorized: false, method: 'POST', endpoint: '/cancel' }
+    assert.ok(isOrderActionsResult({ actions: { ...base, allowed_actions: { cancel } } }))
+    assert.ok(
+        !isOrderActionsResult({
+            actions: { ...base, allowed_actions: { cancel: { ...cancel, allowed: 'true' } } },
+        }),
+    )
+    assert.ok(
+        !isOrderActionsResult({
+            actions: { ...base, allowed_actions: { cancel: { ...cancel, authorized: 1 } } },
+        }),
+    )
+})
+
+test('receipt continuation must advance from the supplied boundary without skipping the last result', async (t) => {
+    const receipt = { id: 10, mime_type: null, size_bytes: null, created_at: null }
+    const next = { ...receipt, id: 12 }
+    const results = [
+        { receipts: [{ ...receipt, id: 9 }], next_after_id: null },
+        { receipts: [next, receipt], next_after_id: null },
+        { receipts: [receipt, receipt], next_after_id: 10 },
+        { receipts: [receipt], next_after_id: 12 },
+        { receipts: [], next_after_id: 10 },
+        { receipts: [receipt, next], next_after_id: 12 },
+        { receipts: [receipt, next], next_after_id: 12 },
+    ]
+    const origin = await listen(t, (_request, response) => respond(response, results.shift()))
+    const { payments } = new Exchanger({
+        origin,
+        allowInsecureLoopback: true,
+        credentials: { token, secret },
+    })
+    for (let index = 0; index < 5; index++) {
+        await assert.rejects(payments.receipts('order', { after_id: 9 }), ProtocolError)
+    }
+    await assert.rejects(payments.receipts('order', { after_id: 9, limit: 1 }), ProtocolError)
+    const query = { after_id: 9, limit: 2 }
+    const pending = payments.receipts('order', query)
+    query.after_id = 10
+    assert.equal((await pending).data.next_after_id, 12)
 })

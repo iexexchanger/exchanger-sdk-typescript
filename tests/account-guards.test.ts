@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
-import { Client, ProtocolError } from '../src/index.js'
+import { Exchanger, ProtocolError } from '../src/index.js'
 import type { ApiTokenSummary } from '../src/index.js'
 
 type TokenScopeDetailsAreOptional = undefined extends ApiTokenSummary['scope_details'] ? true : false
@@ -17,7 +17,7 @@ const meta = {
 
 const profile = {
     id: 7,
-    name: 'Synthetic Client',
+    name: 'Synthetic Exchanger',
     email: 'synthetic@example.test',
     phone: null,
     locale: null,
@@ -35,8 +35,10 @@ const profile = {
     },
 }
 
-/** Serve one supplied result through the complete client response decoder. */
-async function accountClient(t: TestContext, result: unknown): Promise<Client> {
+/**
+ * Serve one supplied result through the complete client response decoder.
+ */
+async function accountClient(t: TestContext, result: unknown): Promise<Exchanger> {
     const server = createServer((_request, response) => {
         response.setHeader('Content-Type', 'application/json')
         response.end(JSON.stringify({ state: 0, message: 'OK', result, meta }))
@@ -51,18 +53,17 @@ async function accountClient(t: TestContext, result: unknown): Promise<Client> {
     )
     const address = server.address()
     assert(address !== null && typeof address !== 'string')
-    return new Client({
+    return new Exchanger({
         origin: `http://127.0.0.1:${address.port}`,
         allowInsecureLoopback: true,
-        bearerToken: 'synthetic-bearer-token',
-        hmacSecret: 'synthetic-hmac-secret',
+        credentials: { token: 'synthetic-bearer-token', secret: 'synthetic-hmac-secret' },
     })
 }
 
 test('accepts a token summary with omitted optional schema fields', async (t) => {
     assert.equal(tokenScopeDetailsAreOptional, true)
     const client = await accountClient(t, profile)
-    const token = (await client.account.profile()).result.api_token
+    const token = (await client.account.profile()).data.api_token
     assert(token !== null)
     assert.equal(token.scope_details, undefined)
     assert.equal(token.security?.signature_algorithm, undefined)
@@ -105,7 +106,7 @@ test('rejects nondecimal account balances and owner-visible review amounts', asy
     const malformedReview = {
         id: 5,
         status: { id: 1, name: 'published', is_published: true },
-        name: 'Synthetic Client',
+        name: 'Synthetic Exchanger',
         text: 'Synthetic review',
         rating: 5,
         order: {

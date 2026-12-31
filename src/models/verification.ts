@@ -1,0 +1,227 @@
+import {
+    shape,
+    flag,
+    text,
+    positive,
+    nonblank,
+    nullable,
+    record,
+    count,
+    integer,
+    list,
+    oneOf,
+    where,
+    either,
+    emptyList,
+    type Model,
+} from '../internal/guards.js'
+
+const status = shape(
+    {
+        key: oneOf('not_submitted', 'pending', 'approved', 'rejected'),
+        label: text,
+        is_final_approved: flag,
+    },
+    { id: nullable(integer), verification_id: nullable(positive), verification_uuid: text },
+)
+const permissions = { required: flag, current: status, create_endpoint: text }
+const policy = { description: nullable(text), blocks_payment: flag, can_submit: flag }
+const photos = shape({
+    enabled: flag,
+    max_count: where(positive, (n) => n <= 5),
+    max_file_size_mb: where(positive, (n) => n <= 10),
+    accepted_mime_types: list(oneOf('image/jpeg', 'image/png')),
+})
+export const requirements = shape(
+    {
+        identity: shape(permissions, { ...policy, mode: nullable(text), flow: text }),
+        card: shape(permissions, {
+            ...policy,
+            mode: nullable(integer),
+            settings: nullable(record),
+            additional_photos: photos,
+        }),
+    },
+    { route_id: nullable(positive), order: nullable(record), files: nullable(record) },
+)
+export const hasRequirements = shape({ requirements })
+const validation = shape(
+    {},
+    {
+        min: nullable(integer),
+        max: integer,
+        regex: nullable(text),
+        mimes: list(text),
+        max_mb: integer,
+        max_files: integer,
+    },
+)
+const field = shape({
+    key: text,
+    type: oneOf(
+        'input',
+        'description',
+        'textarea',
+        'email',
+        'phone',
+        'date',
+        'select',
+        'file',
+        'image',
+        'multi_file',
+    ),
+    label: text,
+    placeholder: nullable(text),
+    help_text: nullable(text),
+    required: flag,
+    sort: integer,
+    options: list(shape({ label: text, value: text })),
+    validation: either(validation, emptyList),
+})
+const form = shape({
+    id: nullable(positive),
+    name: text,
+    description: nullable(text),
+    purpose: text,
+    version: integer,
+    fields: list(field),
+    upload: shape({
+        purpose: oneOf('identity_verification'),
+        endpoint: text,
+        extensions: list(text),
+        max_bytes: positive,
+    }),
+})
+export const hasIdentityRequirements = shape({
+    requirements: shape({
+        mode: oneOf('manual', 'provider', 'unavailable'),
+        current: status,
+        form: nullable(form),
+        handoff_url: nullable(text),
+    }),
+})
+const identity = shape(
+    {
+        id: positive,
+        uuid: nullable(text),
+        purpose: text,
+        status,
+        review: shape({ reason: nullable(text), comment: nullable(text), reviewed_at: nullable(text) }),
+        created_at: nullable(text),
+        updated_at: nullable(text),
+    },
+    { source: oneOf('manual_kyc'), full_name: nullable(text), files: list(text) },
+)
+const photo = { image: nullable(text), preview: nullable(text) }
+const card = shape(
+    {
+        id: positive,
+        card_mask: text,
+        status,
+        file: shape(photo),
+        additional_files: list(
+            shape(photo, { original_name: nullable(text), mime: nullable(text), size: nullable(count) }),
+        ),
+    },
+    {
+        uuid: nullable(text),
+        order_id: nullable(positive),
+        currency_id: nullable(positive),
+        name: nullable(text),
+        message: nullable(text),
+        created_at: nullable(text),
+        updated_at: nullable(text),
+    },
+)
+export const hasIdentityVerification = shape({ verification: identity })
+export const hasCardVerification = shape({ verification: card })
+const permission = shape({ allowed: flag })
+export const hasActions = shape({
+    actions: shape({
+        status,
+        allowed_actions: shape({ wait_review: permission, resubmit_after_reject: permission }),
+    }),
+})
+export const submission = shape({
+    submitted: either(shape({}, { identity, card }), emptyList),
+    requirements,
+})
+const intent = shape(
+    {
+        id: positive,
+        uuid: nonblank,
+        purpose: text,
+        status: oneOf('pending', 'committed', 'consumed', 'expired'),
+        allowed_extensions: list(text),
+        max_bytes: positive,
+        file: shape({}, { path: nullable(text), size: nullable(count) }),
+    },
+    {
+        resource_type: nullable(text),
+        resource_id: nullable(text),
+        field_key: nullable(text),
+        expires_at: nullable(text),
+        committed_at: nullable(text),
+        consumed_at: nullable(text),
+    },
+)
+export const hasUploadIntent = shape({ upload_intent: intent })
+export const fieldUpload = shape({
+    file: shape({
+        token: nonblank,
+        public_id: nonblank,
+        name: text,
+        extension: text,
+        mime_type: text,
+        size_bytes: count,
+        expires_at: text,
+    }),
+})
+
+/**
+ * Current identity and card policies for a route or an existing order.
+ * Check each policy independently because one may block payment while the other is satisfied.
+ */
+export type VerificationRequirements = Model<typeof requirements>
+
+/**
+ * Manual form, provider handoff or unavailable state returned by the identity endpoint.
+ * The mode determines whether the application should render fields or direct users elsewhere.
+ */
+export type IdentityRequirements = Model<typeof hasIdentityRequirements>['requirements']
+
+/**
+ * Applicant record with its current review and lifecycle timestamps.
+ * A pending submission can lack a decision and review timestamp.
+ */
+export type IdentityVerification = Model<typeof identity>
+
+/**
+ * Masked card and its reviewed photo metadata.
+ * Some images can have null URLs until processing or approval completes.
+ */
+export type CardVerification = Model<typeof card>
+
+/**
+ * Allowed next steps for a specific verification record.
+ * Use the action flags to decide whether the applicant can resubmit a rejected record.
+ */
+export type VerificationActions = Model<typeof hasActions>['actions']
+
+/**
+ * Records accepted by a combined order submission and the updated policy.
+ * An empty submitted collection carries no new verification identifiers.
+ */
+export type VerificationSubmission = Model<typeof submission>
+
+/**
+ * One-time file reservation, including the upload limits and consumption state.
+ * Check allowed extensions and max_bytes before committing any captured file.
+ */
+export type UploadIntent = Model<typeof intent>
+
+/**
+ * Route-bound file token to include in the corresponding order field.
+ * The file expires independently of the form and cannot replace an identity upload intent.
+ */
+export type FieldUpload = Model<typeof fieldUpload>['file']

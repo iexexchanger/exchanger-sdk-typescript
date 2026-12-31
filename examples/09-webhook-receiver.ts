@@ -1,117 +1,88 @@
-import { once } from 'node:events'
-import { createServer } from 'node:http'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { isIPv4 } from 'node:net'
 import {
     DEFAULT_WEBHOOK_MAX_BODY_BYTES,
     DEFAULT_WEBHOOK_MAX_HEADER_BYTES,
-    DEFAULT_WEBHOOK_MAX_HEADER_FIELDS,
     verifyWebhook,
 } from '../src/webhook-verifier.js'
-import { ExampleInputError, runExample, secretEnv } from './environment.js'
+import { run, setting, UsageError } from './cli.js'
 
 /**
- * Reads a loopback-only bind address for the example server.
- * @returns {{host: string, port: number}}
+ * Accept an explicit loopback address and TCP port only. This sample server
+ * has no TLS configuration and must stay on the local machine.
  */
 function listenAddress(): { host: string; port: number } {
-    const setting = process.env.IEX_SDK_WEBHOOK_LISTEN ?? '127.0.0.1:8081'
-    const segments = /^(127\.0\.0\.1|\[::1\]):([0-9]{1,5})$/.exec(setting)
-    const host = segments?.[1]?.replace(/^\[|\]$/g, '')
-    const port = Number(segments?.[2])
-    if (!host || !(port >= 1 && port <= 65535)) {
-        throw new ExampleInputError(
-            'IEX_SDK_WEBHOOK_LISTEN must be a numeric loopback address and a valid port.',
-        )
+    const input = process.env.IEX_SDK_WEBHOOK_LISTEN ?? '127.0.0.1:8081'
+    const separator = input.lastIndexOf(':')
+    const address = input.slice(0, separator)
+    const port = input.slice(separator + 1)
+    if (
+        (address !== '[::1]' && !(address.startsWith('127.') && isIPv4(address))) ||
+        !/^[1-9][0-9]{0,4}$/.test(port) ||
+        Number(port) > 65535
+    ) {
+        throw new UsageError('Use a numeric loopback host and port in IEX_SDK_WEBHOOK_LISTEN.')
     }
-    return { host, port }
+    return { host: address === '[::1]' ? '::1' : address, port: Number(port) }
 }
 
 /**
- * Reads raw bytes up to the verifier's limit and keeps the socket available for an HTTP 413.
- * @param {import('node:http').IncomingMessage} request
- * @returns {Promise<Buffer | null>}
+ * Authenticate one bounded delivery before responding. Preserve repeated
+ * header values and the unparsed body so verification sees the original data.
  */
-async function readBody(request: IncomingMessage): Promise<Buffer | null> {
-    const chunks: Buffer[] = []
-    let length = 0
-    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-        if (!Buffer.isBuffer(chunk)) {
-            throw new Error('Expected raw request bytes.')
-        }
-        length += chunk.byteLength
-        if (length > DEFAULT_WEBHOOK_MAX_BODY_BYTES) {
-            return null
-        }
-        chunks.push(chunk)
+async function receive(request: IncomingMessage, response: ServerResponse, secret: string): Promise<void> {
+    response.setHeader('Connection', 'close')
+    if (request.url !== '/webhook') {
+        response.writeHead(404).end()
+        return
     }
-    return Buffer.concat(chunks, length)
+    if (request.method !== 'POST') {
+        response.writeHead(405, { Allow: 'POST' }).end()
+        return
+    }
+
+    const parts: Buffer[] = []
+    let size = 0
+    for await (const part of request.iterator({ destroyOnReturn: false })) {
+        if (!Buffer.isBuffer(part) || size + part.length > DEFAULT_WEBHOOK_MAX_BODY_BYTES) {
+            response.writeHead(413).end()
+            return
+        }
+        parts.push(part)
+        size += part.length
+    }
+    const event = verifyWebhook(Buffer.concat(parts), request.headersDistinct, { secret })
+    if (event === null) {
+        response.writeHead(401).end()
+        return
+    }
+
+    // Production receivers must durably deduplicate event IDs before applying changes.
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify({ id: event.id, type: event.type }))
 }
 
 /**
- * Rejects the request without keeping its connection available for reuse.
- * @param {import('node:http').ServerResponse} response
- * @param {number} status
+ * Serve POST /webhook with the subscription secret alone. A successful response
+ * acknowledges an authenticated event without performing any business action.
+ * Reject other routes and methods before reading the notification body.
  */
-function rejectRequest(response: ServerResponse, status: number): void {
-    response.writeHead(status, { Connection: 'close' }).end()
-}
-
-await runExample(async () => {
-    const secret = secretEnv('IEX_SDK_WEBHOOK_SECRET')
+await run(async () => {
+    const secret = setting('IEX_SDK_WEBHOOK_SECRET')
     const address = listenAddress()
     const server = createServer(
-        {
-            headersTimeout: 10_000,
-            requestTimeout: 15_000,
-            maxHeaderSize: DEFAULT_WEBHOOK_MAX_HEADER_BYTES,
-        },
-        async (request, response) => {
-            if (request.url !== '/webhook') {
-                rejectRequest(response, 404)
-                return
-            }
-            if (request.method !== 'POST') {
-                response.setHeader('Allow', 'POST')
-                rejectRequest(response, 405)
-                return
-            }
-            if (request.rawHeaders.length / 2 > DEFAULT_WEBHOOK_MAX_HEADER_FIELDS) {
-                rejectRequest(response, 431)
-                return
-            }
-
-            try {
-                const body = await readBody(request)
-                if (body === null) {
-                    rejectRequest(response, 413)
-                    return
-                }
-
-                // Keep separate header values so the verifier can reject duplicates.
-                const notification = verifyWebhook(body, request.headersDistinct, { secret })
-                if (notification === null) {
-                    rejectRequest(response, 401)
-                    return
-                }
-
-                // A production consumer persists the verified event ID before performing business work.
-                response.writeHead(200, { 'Content-Type': 'application/json' })
-                response.end(JSON.stringify({ event_id: notification.id, type: notification.type }))
-            } catch {
-                if (!response.headersSent) {
-                    rejectRequest(response, 400)
-                } else {
-                    response.destroy()
-                }
-            }
+        { maxHeaderSize: DEFAULT_WEBHOOK_MAX_HEADER_BYTES, headersTimeout: 5000, requestTimeout: 15000 },
+        (request, response) => {
+            receive(request, response, secret).catch(() => {
+                response.writeHead(400).end()
+            })
         },
     )
-
-    await once(server.listen(address), 'listening')
+    // Pass every parsed header to the verifier instead of truncating duplicates.
+    server.maxHeadersCount = 0
     server.on('error', () => {
-        process.stderr.write('The local webhook receiver stopped.\n')
+        console.error('Unable to serve the local webhook endpoint.')
         process.exitCode = 1
-        server.close()
     })
-    process.stdout.write('The local webhook receiver is listening on POST /webhook.\n')
+    server.listen(address)
 })

@@ -1,0 +1,63 @@
+# Integration guide
+
+[Quick start](../README.md) · [API reference](api.md) · [Source examples](https://github.com/iexexchanger/exchanger-sdk-typescript/tree/main/examples)
+
+## Configure once and scope each call
+
+Construct `Exchanger` once for each installation and credential pair. Set `locale` in the constructor for a default language or omit it to let the server choose. Pass only the required resource to a job. A `CallOptions` object selects the language, trace and cancellation signal for a single call, leaving other requests on the shared connection independent.
+
+```ts
+import type { CallOptions } from '@iexexchanger/exchanger-sdk'
+
+const catalog = client.catalog
+const settings: CallOptions = {
+    locale: 'en',
+    correlationId: 'checkout-417',
+    signal: AbortSignal.timeout(5_000),
+}
+const routes = await catalog.routes({}, settings)
+
+console.log(routes.meta.request_id)
+```
+
+Use a shared signal to give multiple calls one deadline. Read `reply.data` for the validated result, `reply.meta` for tracing and pagination, and `reply.headers` for the HTTP response headers. Do not log the complete body.
+
+## Follow a customer through checkout
+
+| Step | Data to carry forward |
+| --- | --- |
+| Discover the route | The ordered currency pair, route ID, available actions and upload rules. |
+| Collect the form | Keep the source, destination, direction and user field groups separate. Use each field's key and its exact submitted value. |
+| Request a quote | Preserve the original decimal input and the full returned snapshot, including any form revision. |
+| Run preflight | Inspect missing fields and validation issues. External checks may still be pending after local tests pass. |
+| Submit once | Save the approved request bytes and key before the first attempt. Record the resulting public order ID. |
+| Collect payment | Prepare the destination if the route requires it. Fetch the instructions for display. Track provider confirmation separately from the customer's payment declaration. |
+
+A form option can have the value `"007"` and the label `"Central office"`. Submit `"007"`. A conditional field depending on that option must compare the stored string in its own group. If the quote expires or the form revision changes, refresh the route, quote the new input and ask for confirmation again.
+
+Files for a route field are uploaded against that route, group and field ID. The returned token belongs in the matching field. Identity documents follow an upload intent with its own purpose and expiry. A payment receipt belongs to an existing order.
+
+## Recover a write after a timeout
+
+1. Serialize the approved order with `serializeOrder(order)` from the package root. Store the bytes and a unique operation key atomically in your application.
+2. Call `await client.exchange.submit(body, key)`. Use a separate key for each independent order, withdrawal or receipt.
+3. If the connection fails, first check for a known result. Within the server's retention window, use the saved bytes and key to repeat the same operation. The SDK signs a fresh request for each attempt.
+4. Record the returned identifier against the operation key before acknowledging the job. Check `reply.replayed` for an HTTP replay. A second worker can receive the same identifier, so enforce uniqueness in storage even when the flag is false.
+
+### Recover a partner payout
+
+A payout debits the partner balance in its base currency. The `currency_id` selects the currency delivered to the wallet. An omitted or null `amount` requests the entire available balance. For a partial payout, save an explicit decimal string with the approved `currency_id` and `wallet`. A saved payout with an unknown field such as `amout` is rejected before transmission.
+
+Check `reply.data.replayed` as well as `reply.replayed`. The first flag belongs to the payout result. The second records whether the server marked this response as a replay. A cached response can contain the original result. Reconcile by operation key and payout ID before starting any follow-up action.
+
+The key must contain 8 to 191 ASCII letters, digits, periods, underscores, colons or hyphens. A correlation ID links calls for tracing. It cannot deduplicate a write. For a receipt, retain the original file bytes, file name and MIME type alongside its key.
+
+## Receive events
+
+Use the secret returned by the subscription or rotation request for the corresponding destination. Keep it separate from the account token and outbound API signing secret.
+
+Verify each delivery with `client.notifications.verifyWebhook(bytes, headers, { secret })`. A receiver that has no API credentials can use `verifyWebhook` from `@iexexchanger/exchanger-sdk/webhook` independently. Give the verifier the exact body bytes and uncombined header values before any JSON middleware changes them.
+
+Reject a failed verification without applying changes. For a verified notification, check `event.test` before triggering business actions. Save `event.id` under a unique constraint with the resulting change. A retry may have a different delivery attempt number and the same event ID.
+
+An order notification describes a transition that already happened. Read `await client.orders.summary(id)` for the latest stored status and `await client.orders.actions(id)` for the actions currently available to the customer. Handle a rejection if the order changes between the read and the next write.

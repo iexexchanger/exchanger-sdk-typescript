@@ -1,30 +1,30 @@
-import { printFields, readPricing, runExample } from './environment.js'
-import { createClient } from './example-client.js'
+import { connect } from './connection.js'
+import { routeId, run, setting } from './cli.js'
 
-await runExample(async () => {
-    const client = createClient(true)
-    const pricing = readPricing()
-    const {
-        result: { snapshot },
-    } = await client.exchange.quote(pricing)
+/**
+ * Request a fresh quote, attach its snapshot to the draft and check eligibility.
+ * Inspect both flags and any missing field names or validation codes even on
+ * HTTP success. This command never submits the draft or saves payment details.
+ */
+await run(async () => {
+    const { exchange } = connect('signed')
+    const pricing = { route_id: routeId(), amount: setting('IEX_SDK_AMOUNT') }
+    const preview = await exchange.quote(pricing)
+    const source = process.env.IEX_SDK_INCOME_ACCOUNT
+    const destination = process.env.IEX_SDK_OUTCOME_ACCOUNT
 
-    const fromRequisite = process.env.IEX_SDK_FROM_REQUISITE?.trim()
-    const toRequisite = process.env.IEX_SDK_TO_REQUISITE?.trim()
-
-    // Forward the complete snapshot, including its signed expiration fields.
-    const {
-        result: { preflight },
-    } = await client.orders.preflight({
+    // Keep all pricing inputs and the snapshot returned for this exact quote.
+    const review = await exchange.preflight({
         ...pricing,
-        ...(fromRequisite ? { from_requisite: fromRequisite } : {}),
-        ...(toRequisite ? { to_requisite: toRequisite } : {}),
-        snapshot,
+        snapshot: preview.data.snapshot,
+        ...(source ? { income_account: source } : {}),
+        ...(destination ? { outcome_account: destination } : {}),
     })
-
-    printFields({
-        allowed: preflight.allowed,
-        can_create_order: preflight.can_create_order,
-        missing_fields: preflight.missing_fields.map(({ field, type }) => ({ field, type })),
-        validation_issues: preflight.validation_issues.map(({ field, code }) => ({ field, code })),
-    })
+    const { allowed, can_create_order, missing_fields, validation_issues } = review.data.preflight
+    return {
+        allowed,
+        can_create_order,
+        missing_fields: missing_fields.map((item) => item.field),
+        validation_issues: validation_issues.map((item) => ({ field: item.field, code: item.code })),
+    }
 })
