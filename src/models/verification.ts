@@ -3,6 +3,7 @@ import {
     flag,
     text,
     positive,
+    uuid,
     nonblank,
     nullable,
     record,
@@ -153,13 +154,13 @@ const uploadFile = shape(
         original_name: nullable(text),
         mime: nullable(text),
         size: nullable(count),
-        checksum: nullable(where(text, (value) => /^[a-f0-9]{64}$/u.test(value))),
+        checksum: nullable(where(text, (value) => /^[a-f0-9]{64}$/iu.test(value))),
     },
 )
 const intentFields = shape(
     {
         id: positive,
-        uuid: nonblank,
+        uuid,
         purpose: text,
         status: oneOf('pending', 'committed', 'consumed', 'expired'),
         allowed_extensions: list(text),

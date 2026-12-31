@@ -13,8 +13,10 @@ import {
     list,
     oneOf,
     decimal,
+    where,
     type Model,
 } from '../internal/guards.js'
+import { dateTime } from '../internal/values.js'
 import { requirements } from './verification.js'
 import { currency } from './exchange.js'
 
@@ -144,12 +146,12 @@ export const isOrderActionsResult = shape({
         requirements,
     }),
 })
-export const isOrderPaymentStatus = shape({
+const paymentProgress = shape({
     order: shape(identity),
     payment: shape({
         checking: flag,
         provider_confirmed: flag,
-        provider_confirmed_at: nullable(text),
+        provider_confirmed_at: nullable(dateTime),
         current_status: nullable(shape({ key: text, value: integer, updated_at: nullable(text) })),
         timeline: list(
             shape({
@@ -162,6 +164,12 @@ export const isOrderPaymentStatus = shape({
         timeline_truncated: flag,
     }),
 })
+// The provider event records both confirmation and its timestamp. A customer
+// declaration or an active check alone cannot establish that event.
+export const isOrderPaymentStatus = where(
+    paymentProgress,
+    ({ payment }) => payment.provider_confirmed === (payment.provider_confirmed_at !== null),
+)
 const receipt = shape({
     id: positive,
     mime_type: nullable(text),

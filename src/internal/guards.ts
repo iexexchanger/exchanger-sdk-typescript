@@ -129,6 +129,15 @@ export function text(value: unknown): value is string {
 }
 
 /**
+ * Check the hexadecimal groups used for upload reservations, webhook events
+ * and delivery nonces. Preserve the spelling of signed values and leave UUID
+ * version selection to the issuing installation.
+ */
+export function uuid(value: unknown): value is string {
+    return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(value)
+}
+
+/**
  * Requires a usable string without rewriting the original value.
  * Whitespace-only input is rejected, while meaningful surrounding characters remain intact.
  */

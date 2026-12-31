@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { types } from 'node:util'
-import { InputError } from '../errors.js'
+import { InputError, TransportError } from '../errors.js'
 import { Upload } from '../protocol.js'
 import type { Credentials, ExchangerOptions, Reply, RequestParts } from '../protocol.js'
 import { dispatch } from './http.js'
@@ -121,13 +121,14 @@ function multipart(file: Upload): Payload {
 /**
  * Enforce the catalog body policy before signing. A serialized JSON request
  * is validated separately and transmitted without reformatting its bytes.
+ * Keep uploads unexpanded until credential and cancellation checks have passed.
  */
-function preparePayload(operation: Operation, parts: RequestParts): Payload {
+function preparePayload(operation: Operation, parts: RequestParts): Payload | Upload {
     if (operation.body === 'multipart') {
         if (!(parts.file instanceof Upload) || parts.body !== undefined) {
             throw new InputError('Expected exactly one upload.')
         }
-        return multipart(parts.file)
+        return parts.file
     }
     if (parts.file !== undefined) {
         throw new InputError('The operation does not accept files.')
@@ -260,18 +261,25 @@ export class Session {
         const headers = requestHeaders(operation, parts, this.#locale)
         const path = bindPath(operation.path, parts.path)
         const query = canonicalQuery(parts.query)
-        const payload = preparePayload(operation, parts)
+        const prepared = preparePayload(operation, parts)
+        const credentials = operation.signed ? this.#credentials : undefined
+        if (operation.signed && !credentials) {
+            throw new InputError('Private operations require API credentials.')
+        }
+        // Avoid a full file copy and digest on canceled attempts. Dispatch still
+        // observes cancellation while the request is in flight.
+        if (parts.signal?.aborted) {
+            throw new TransportError('aborted')
+        }
+        const payload = prepared instanceof Upload ? multipart(prepared) : prepared
         if (payload.contentType !== undefined) {
             headers['Content-Type'] = payload.contentType
             headers['Content-Length'] = String(
                 payload.chunks.reduce((total, chunk) => total + chunk.byteLength, 0),
             )
         }
-        if (operation.signed) {
-            if (!this.#credentials) {
-                throw new InputError('Private operations require API credentials.')
-            }
-            authenticate(this.#credentials, operation.method, path, query, payload.signedBytes, headers)
+        if (credentials) {
+            authenticate(credentials, operation.method, path, query, payload.signedBytes, headers)
         }
         const response = await dispatch({
             origin: this.#origin,

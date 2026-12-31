@@ -305,3 +305,58 @@ test('receipt continuation must advance from the supplied boundary without skipp
     query.after_id = 10
     assert.equal((await pending).data.next_after_id, 12)
 })
+
+test('payment confirmation requires a matching timestamp and an explicit current status', async (t) => {
+    const waiting = {
+        checking: false,
+        provider_confirmed: false,
+        provider_confirmed_at: null,
+        current_status: null,
+        timeline: [],
+        timeline_truncated: false,
+    }
+    const accepted = {
+        ...waiting,
+        provider_confirmed: true,
+        provider_confirmed_at: '2026-12-01T09:00:00.123456+04:00',
+    }
+    const invalid = [
+        { ...waiting, current_status: undefined },
+        { ...waiting, provider_confirmed: true },
+        { ...accepted, provider_confirmed: false },
+        ...[
+            '',
+            '2026-12-01T09:00:00',
+            '2026-02-29T09:00:00Z',
+            '2026-12-01T24:00:00Z',
+            '2026-12-01T09:00:00+24:00',
+            '2026-12-01T09:00:00+04:60',
+        ].map((provider_confirmed_at) => ({ ...accepted, provider_confirmed_at })),
+    ]
+    const results = [
+        waiting,
+        accepted,
+        { ...accepted, provider_confirmed_at: '2024-02-29T00:00:00Z' },
+        ...invalid,
+    ]
+    const origin = await listen(t, (_request, response) =>
+        respond(response, {
+            order: { public_id: 'public-12', tracking_id: null },
+            payment: results.shift(),
+        }),
+    )
+    const { payments } = new Exchanger({
+        origin,
+        allowInsecureLoopback: true,
+        credentials: { token, secret },
+    })
+    assert.equal((await payments.status('public-12')).data.payment.provider_confirmed, false)
+    assert.equal(
+        (await payments.status('public-12')).data.payment.provider_confirmed_at,
+        accepted.provider_confirmed_at,
+    )
+    assert.equal((await payments.status('public-12')).data.payment.provider_confirmed, true)
+    for (let index = 0; index < invalid.length; index++) {
+        await assert.rejects(payments.status('public-12'), ProtocolError)
+    }
+})

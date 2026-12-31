@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.2.1 — 2026-12-31
 
-- Upload intents expose `original_name`, `mime` and `checksum` on the file. A pending intent stays readable when its purpose is disabled and the server reports no allowed extensions and a zero byte limit.
-- The [integration guide](docs/workflows.md) explains when a payment is confirmed and how to handle concurrent requests that return HTTP 409.
+- File metadata now includes typed `original_name`, `mime` and `checksum` fields. You can still read a pending reservation after the installation disables its upload purpose.
+- Passing an already aborted signal stops an upload before the client copies the file into the multipart request.
+- Upload responses must match the requested verification purpose or reservation. A commit with a different file size or an unfinished upload now raises a protocol error.
+- Payment status rejects a confirmation flag that disagrees with its timestamp or a confirmation time without a valid date and time zone.
+- The [integration guide](docs/workflows.md) covers upload recovery, provider confirmation and how to handle HTTP 409 during concurrent writes.
 
 ## v0.2.0 — 2026-12-31
 

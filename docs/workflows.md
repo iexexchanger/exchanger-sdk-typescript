@@ -37,9 +37,17 @@ A form option can have the value `"007"` and the label `"Central office"`. Submi
 
 Files for a route field are uploaded against that route, group and field ID. The returned token belongs in the matching field. Identity documents follow an upload intent with its own purpose and expiry. A payment receipt belongs to an existing order.
 
+### Recover a verification upload
+
+Save the reservation UUID before uploading. If the transfer times out, call `await client.files.status(uuid)` before sending another copy. A pending reservation with no extensions and a zero byte limit cannot accept a file.
+
+The client checks the reservation identifier and compares the reported byte count, when present, with the original upload. Compare `reply.data.upload_intent.file.checksum` with the SHA-256 digest of the original bytes when the server provides one. Only submit a `committed` document to verification. A recovered commit can return `consumed` if another worker already attached the document.
+
 ### Check incoming payment
 
-A customer can report a transfer or attach a receipt while the payment is still pending. Read `await client.payments.status(order)` on your server. While `reply.data.payment.provider_confirmed` is false, keep the order pending in your integration. After confirmation, check the latest order state and the amount and currency against the approved order before releasing funds.
+A customer can report a transfer or attach a receipt before the provider confirms payment. Call `await client.payments.status(order)` on your server. Match `reply.data.order.public_id` to the public ID saved at checkout.
+
+If `reply.data.payment.provider_confirmed` is false, withhold fulfillment. A confirmation flag that disagrees with the recorded time produces a `ProtocolError`. In either case, check the latest order state before continuing. A canceled or expired order may already be final. Before releasing funds, also reconcile the amount and currency with the approved order.
 
 ## Recover a write after a timeout
 

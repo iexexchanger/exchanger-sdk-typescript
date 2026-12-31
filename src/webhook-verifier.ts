@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { integer, nullable, oneOf, shape, text } from './internal/guards.js'
+import { integer, nullable, oneOf, shape, text, uuid } from './internal/guards.js'
 import { dateTime, parseJson, snapshotBytes } from './internal/values.js'
 
 /**
@@ -65,7 +65,6 @@ export interface WebhookNotification {
     }
 }
 
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const positiveDecimal = /^[1-9][0-9]{0,15}$/u
 const notification = shape(
     {
@@ -207,8 +206,8 @@ export function verifyWebhook(
         const nonce = fields.get('x-webhook-nonce') ?? ''
         const signature = fields.get('x-webhook-signature') ?? ''
         if (
-            !uuid.test(id) ||
-            !uuid.test(nonce) ||
+            !uuid(id) ||
+            !uuid(nonce) ||
             !/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/u.test(type) ||
             Buffer.byteLength(type) > maxEventTypeBytes ||
             !positiveDecimal.test(timestamp) ||

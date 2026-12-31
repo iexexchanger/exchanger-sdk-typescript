@@ -5,8 +5,8 @@ import {
     hasIdentityRequirements,
     hasIdentityVerification,
     hasRequirements,
+    hasUploadIntent,
 } from '../src/models/verification.js'
-import { hasUploadIntent } from '../src/models/verification.js'
 
 const status = { key: 'pending', label: 'Pending', is_final_approved: false }
 
@@ -55,7 +55,7 @@ function cardVerification(): Record<string, unknown> {
 /**
  * Intent file metadata is an object even while the upload is pending.
  */
-function uploadIntent(): Record<string, unknown> {
+function uploadIntent() {
     return {
         upload_intent: {
             id: 1,
@@ -160,24 +160,25 @@ test('optional card-photo policy fields are checked when the server includes the
     )
 })
 
+test('upload intents require a UUID even when the lookup used a decimal ID', () => {
+    const { upload_intent } = uploadIntent()
+    assert.ok(
+        hasUploadIntent({ upload_intent: { ...upload_intent, uuid: upload_intent.uuid.toUpperCase() } }),
+    )
+    for (const uuid of ['1', 'reservation', upload_intent.uuid.slice(1), upload_intent.uuid + ' ']) {
+        assert.equal(hasUploadIntent({ upload_intent: { ...upload_intent, uuid } }), false)
+    }
+})
+
 test('upload intent rejects an undocumented lifecycle state and malformed file size', () => {
-    const complete = uploadIntent()
-    assert.equal(hasUploadIntent(complete), true)
-
-    const badState = uploadIntent()
-    const intent = badState.upload_intent as Record<string, unknown>
-    intent.status = 'queued'
-    assert.equal(hasUploadIntent(badState), false)
-
-    const badSize = uploadIntent()
-    const metadata = (badSize.upload_intent as Record<string, unknown>).file as Record<string, unknown>
-    metadata.size = '1024'
-    assert.equal(hasUploadIntent(badSize), false)
+    const { upload_intent } = uploadIntent()
+    assert.ok(hasUploadIntent({ upload_intent }))
+    assert.equal(hasUploadIntent({ upload_intent: { ...upload_intent, status: 'queued' } }), false)
+    assert.equal(hasUploadIntent({ upload_intent: { ...upload_intent, file: { size: '1024' } } }), false)
 })
 
 test('upload metadata retains the original name, detected media type and SHA-256 checksum', () => {
     const pending = uploadIntent().upload_intent
-    assert.ok(pending && typeof pending === 'object')
     const file = {
         original_name: 'synthetic-card.jpg',
         mime: 'image/jpeg',
@@ -186,6 +187,8 @@ test('upload metadata retains the original name, detected media type and SHA-256
     }
     const committed = { ...pending, status: 'committed', file }
     assert.ok(hasUploadIntent({ upload_intent: committed }))
+    const uppercase = { ...file, checksum: file.checksum.toUpperCase() }
+    assert.ok(hasUploadIntent({ upload_intent: { ...committed, file: uppercase } }))
     assert.ok(
         hasUploadIntent({
             upload_intent: { ...pending, file: { original_name: null, mime: null, checksum: null } },
@@ -206,7 +209,6 @@ test('upload metadata retains the original name, detected media type and SHA-256
 
 test('a disabled upload policy can report zero bytes and no allowed extensions', () => {
     const pending = uploadIntent().upload_intent
-    assert.ok(pending && typeof pending === 'object')
     const unavailable = { ...pending, max_bytes: 0, allowed_extensions: [] }
     assert.ok(hasUploadIntent({ upload_intent: unavailable }))
     assert.equal(hasUploadIntent({ upload_intent: { ...unavailable, max_bytes: -1 } }), false)

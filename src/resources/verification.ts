@@ -11,7 +11,7 @@ import {
 import { shape, record, positive, nonblank, list, oneOf, where, dictionary } from '../internal/guards.js'
 import { operations } from '../internal/operations.js'
 import * as model from '../models/verification.js'
-import type { Reply, Upload } from '../protocol.js'
+import { Upload, type Reply } from '../protocol.js'
 import type { FieldValues } from './exchange.js'
 
 /**
@@ -374,6 +374,20 @@ export class Verification extends Resource {
 }
 
 /**
+ * Match the reservation returned by the server to the requested upload.
+ * Decimal IDs accept leading zeros. UUIDs are case-insensitive. Comparing
+ * decimal text avoids rounding identifiers during numeric conversion.
+ */
+function matchesIntent(reference: Reference, intent: model.UploadIntent): boolean {
+    if (typeof reference === 'number') {
+        return intent.id === reference
+    }
+    return /^\d+$/u.test(reference)
+        ? reference.replace(/^0+/u, '') === String(intent.id)
+        : reference.toLowerCase() === intent.uuid.toLowerCase()
+}
+
+/**
  * `client.files` handles temporary verification uploads and exchange form files. Verification
  * submissions use committed intent UUIDs. Exchange field answers carry expiring tokens scoped
  * to one field.
@@ -414,24 +428,32 @@ export class Files extends Resource {
             ),
             'Invalid upload intent.',
         )
-        return this.write(operations.filesBegin, model.hasUploadIntent, options, { body })
+        const purpose = body.purpose
+        const result = where(
+            model.hasUploadIntent,
+            ({ upload_intent }) => upload_intent.purpose === purpose && upload_intent.status === 'pending',
+        )
+        return this.write(operations.filesBegin, result, options, { body })
     }
 
     /**
-     * Inspects a temporary upload by its intent UUID.
+     * Inspects a temporary upload by its UUID or numeric ID.
      *
      * Check the reported status, file metadata and commit or consumption timestamps before
      * retrying a transfer. If the intent has expired or been consumed, request an appropriate
      * new slot for new evidence.
      *
-     * @param intent - UUID returned when the verification upload was reserved.
+     * @param intent - UUID or decimal ID string returned when the upload was reserved.
      * @param options - Abort signal, locale and correlation ID for this request.
      * @returns The slot lifecycle and available file metadata in `data.upload_intent`.
      * @throws ApiError - Only an accessible upload intent can be inspected.
      * @see `client.files.begin`
      */
     status(intent: string, options?: CallOptions): Promise<Reply<{ upload_intent: model.UploadIntent }>> {
-        return this.call(operations.filesStatus, model.hasUploadIntent, options, { path: { intent } })
+        const result = where(model.hasUploadIntent, ({ upload_intent }) =>
+            matchesIntent(intent, upload_intent),
+        )
+        return this.call(operations.filesStatus, result, options, { path: { intent } })
     }
 
     /**
@@ -439,9 +461,10 @@ export class Files extends Resource {
      *
      * Use the UUID from allocation and respect the published file type, byte limit and expiry.
      * The committed UUID can then be supplied with the appropriate verification. Inspect the
-     * intent after a timeout before attempting another upload.
+     * intent after a timeout before attempting another upload. A recovered commit
+     * may already be consumed, in which case the document cannot be reused.
      *
-     * @param intent - UUID of the unconsumed upload slot for this verification field.
+     * @param intent - UUID or decimal ID string of the unconsumed upload slot.
      * @param file - Original document or photo bytes with the intended filename and media type.
      * @param options - Optional operation key, abort signal, response locale and correlation ID.
      * @returns The uploaded intent in `data.upload_intent`, retaining the UUID needed for submission.
@@ -454,7 +477,17 @@ export class Files extends Resource {
         file: Upload,
         options?: WriteOptions,
     ): Promise<Reply<{ upload_intent: model.UploadIntent }>> {
-        return this.write(operations.filesCommit, model.hasUploadIntent, options, {
+        // Retain only the original byte count for this attempt's response check.
+        const size = file instanceof Upload ? file.size : undefined
+        const result = where(model.hasUploadIntent, ({ upload_intent }) => {
+            const { status, file: metadata } = upload_intent
+            return (
+                matchesIntent(intent, upload_intent) &&
+                (status === 'committed' || status === 'consumed') &&
+                (metadata.size == null || metadata.size === size)
+            )
+        })
+        return this.write(operations.filesCommit, result, options, {
             path: { intent },
             file,
         })
