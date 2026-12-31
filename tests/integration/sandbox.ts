@@ -56,6 +56,19 @@ function isCommand(value: unknown): value is string[] {
 }
 
 /**
+ * Parse a private fixture or captured event without forwarding JSON syntax errors.
+ * A parser can include nearby input in its exception, exposing credentials in test logs.
+ * The caller still validates the resulting value against its expected shape.
+ */
+export function parsePrivateJson(source: string): unknown {
+    try {
+        return JSON.parse(source)
+    } catch {
+        throw new Error('Invalid JSON in the private sandbox data.')
+    }
+}
+
+/**
  * Limits test writes to a numeric loopback address and a high, explicit port.
  */
 function sandboxOrigin(): string {
@@ -80,11 +93,14 @@ function sandboxOrigin(): string {
         Number.isInteger(port) && port >= 1024 && port <= 65535,
         'Sandbox writes require an explicit unprivileged port',
     )
-    assert.equal(parsed.username, '')
-    assert.equal(parsed.password, '')
-    assert.equal(parsed.pathname, '/')
-    assert.equal(parsed.search, '')
-    assert.equal(parsed.hash, '')
+    assert.ok(
+        parsed.username === '' &&
+            parsed.password === '' &&
+            parsed.pathname === '/' &&
+            parsed.search === '' &&
+            parsed.hash === '',
+        'Sandbox writes require a bare origin without credentials, paths, queries or fragments',
+    )
     return value
 }
 
@@ -93,10 +109,10 @@ function sandboxOrigin(): string {
  */
 function readCredentials(path: string): SandboxCredentials {
     assert.equal(statSync(path).mode & 0o077, 0, 'Sandbox credentials must be owner-only')
-    const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    const raw = parsePrivateJson(readFileSync(path, 'utf8'))
     assert.ok(isRecord(raw), 'Sandbox credentials must be a JSON object')
     assert.ok(typeof raw.partner === 'string')
-    assert.match(raw.partner, /^sdk-typescript-[a-f0-9]{6}$/u)
+    assert.ok(/^sdk-typescript-[a-f0-9]{6}$/u.test(raw.partner), 'Invalid synthetic partner')
     assert.ok(typeof raw.bearer_token === 'string' && raw.bearer_token.length > 0)
     assert.ok(typeof raw.hmac_secret === 'string' && raw.hmac_secret.length > 0)
     assert.ok(typeof raw.owner_id === 'number' && Number.isSafeInteger(raw.owner_id) && raw.owner_id > 0)
@@ -112,9 +128,9 @@ function readCredentials(path: string): SandboxCredentials {
             raw.payout_currency_id > 0,
     )
     assert.ok(typeof raw.card_order_tracking_id === 'string')
-    assert.match(raw.card_order_tracking_id, /^SB-[A-Z0-9]{20}$/u)
+    assert.ok(/^SB-[A-Z0-9]{20}$/u.test(raw.card_order_tracking_id), 'Invalid card order reference')
     assert.ok(typeof raw.review_order_tracking_id === 'string')
-    assert.match(raw.review_order_tracking_id, /^SB-[A-Z0-9]{20}$/u)
+    assert.ok(/^SB-[A-Z0-9]{20}$/u.test(raw.review_order_tracking_id), 'Invalid review order reference')
     assert.ok(typeof raw.route_field_key === 'string' && raw.route_field_key.length > 0)
     const webhooks = raw.webhooks
     assert.ok(isRecord(webhooks))
@@ -144,7 +160,7 @@ function readCredentials(path: string): SandboxCredentials {
 export function loadSandboxScenario(credentialsPath: string): SandboxScenario {
     const origin = sandboxOrigin()
     const credentials = readCredentials(credentialsPath)
-    const operatorRaw: unknown = JSON.parse(process.env.IEX_SDK_SANDBOX_OPERATOR ?? 'null')
+    const operatorRaw = parsePrivateJson(process.env.IEX_SDK_SANDBOX_OPERATOR ?? 'null')
     assert.ok(isCommand(operatorRaw), 'IEX_SDK_SANDBOX_OPERATOR must be a JSON command array')
     const operator = operatorRaw
     const cardFile = process.env.IEX_SDK_SANDBOX_CARD_FILE

@@ -146,15 +146,25 @@ export const submission = shape({
     submitted: either(shape({}, { identity, card }), emptyList),
     requirements,
 })
-const intent = shape(
+const uploadFile = shape(
+    {},
+    {
+        path: nullable(text),
+        original_name: nullable(text),
+        mime: nullable(text),
+        size: nullable(count),
+        checksum: nullable(where(text, (value) => /^[a-f0-9]{64}$/u.test(value))),
+    },
+)
+const intentFields = shape(
     {
         id: positive,
         uuid: nonblank,
         purpose: text,
         status: oneOf('pending', 'committed', 'consumed', 'expired'),
         allowed_extensions: list(text),
-        max_bytes: positive,
-        file: shape({}, { path: nullable(text), size: nullable(count) }),
+        max_bytes: count,
+        file: uploadFile,
     },
     {
         resource_type: nullable(text),
@@ -164,6 +174,12 @@ const intent = shape(
         committed_at: nullable(text),
         consumed_at: nullable(text),
     },
+)
+// If the installation disables a purpose after reservation, the pending intent
+// remains readable but no longer permits any file type or upload size.
+const intent = where(
+    intentFields,
+    (value) => value.max_bytes > 0 || (value.status === 'pending' && value.allowed_extensions.length === 0),
 )
 export const hasUploadIntent = shape({ upload_intent: intent })
 export const fieldUpload = shape({
@@ -216,7 +232,9 @@ export type VerificationSubmission = Model<typeof submission>
 
 /**
  * One-time file reservation, including the upload limits and consumption state.
- * Check allowed extensions and max_bytes before committing any captured file.
+ * A pending intent with no allowed extensions and zero max_bytes cannot accept
+ * an upload. Check the committed file's SHA-256 checksum against the original
+ * bytes before sending its UUID with the verification form.
  */
 export type UploadIntent = Model<typeof intent>
 

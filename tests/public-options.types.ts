@@ -132,3 +132,27 @@ export type ExactChoiceCode = Assert<
 export type RequireVerificationSelector = Assert<
     Equal<{} extends import('../src/index.js').VerificationQuery ? true : false, false>
 >
+
+/**
+ * The original file name arrives with committed evidence. Pending or cleaned
+ * records can report null, and an installation may omit this extension.
+ */
+export type UploadOriginalName = Assert<
+    Equal<import('../src/index.js').UploadIntent['file']['original_name'], string | null | undefined>
+>
+
+/**
+ * Keep the server-detected MIME type separate from the client's multipart
+ * declaration, with an explicit absence state before commitment.
+ */
+export type UploadMediaType = Assert<
+    Equal<import('../src/index.js').UploadIntent['file']['mime'], string | null | undefined>
+>
+
+/**
+ * Allow comparing a committed document with its local hexadecimal checksum
+ * without casting an unvalidated response extension to a string.
+ */
+export type UploadChecksum = Assert<
+    Equal<import('../src/index.js').UploadIntent['file']['checksum'], string | null | undefined>
+>

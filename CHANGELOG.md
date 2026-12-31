@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Upload intents expose `original_name`, `mime` and `checksum` on the file. A pending intent stays readable when its purpose is disabled and the server reports no allowed extensions and a zero byte limit.
+- The [integration guide](docs/workflows.md) explains when a payment is confirmed and how to handle concurrent requests that return HTTP 409.
+
 ## v0.2.0 — 2026-12-31
 
 The new `Exchanger` client groups all 79 Public API v3 operations into 14 typed resources. A Node.js service can share one client across requests while each call keeps its own locale, correlation ID and cancellation signal.

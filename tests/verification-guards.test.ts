@@ -174,3 +174,42 @@ test('upload intent rejects an undocumented lifecycle state and malformed file s
     metadata.size = '1024'
     assert.equal(hasUploadIntent(badSize), false)
 })
+
+test('upload metadata retains the original name, detected media type and SHA-256 checksum', () => {
+    const pending = uploadIntent().upload_intent
+    assert.ok(pending && typeof pending === 'object')
+    const file = {
+        original_name: 'synthetic-card.jpg',
+        mime: 'image/jpeg',
+        size: 512,
+        checksum: 'a1'.repeat(32),
+    }
+    const committed = { ...pending, status: 'committed', file }
+    assert.ok(hasUploadIntent({ upload_intent: committed }))
+    assert.ok(
+        hasUploadIntent({
+            upload_intent: { ...pending, file: { original_name: null, mime: null, checksum: null } },
+        }),
+    )
+    for (const malformed of [
+        { original_name: 4 },
+        { mime: false },
+        { checksum: 'x'.repeat(64) },
+        { checksum: 1 },
+    ]) {
+        assert.equal(
+            hasUploadIntent({ upload_intent: { ...committed, file: { ...file, ...malformed } } }),
+            false,
+        )
+    }
+})
+
+test('a disabled upload policy can report zero bytes and no allowed extensions', () => {
+    const pending = uploadIntent().upload_intent
+    assert.ok(pending && typeof pending === 'object')
+    const unavailable = { ...pending, max_bytes: 0, allowed_extensions: [] }
+    assert.ok(hasUploadIntent({ upload_intent: unavailable }))
+    assert.equal(hasUploadIntent({ upload_intent: { ...unavailable, max_bytes: -1 } }), false)
+    assert.equal(hasUploadIntent({ upload_intent: { ...unavailable, status: 'committed' } }), false)
+    assert.equal(hasUploadIntent({ upload_intent: { ...unavailable, allowed_extensions: ['jpg'] } }), false)
+})

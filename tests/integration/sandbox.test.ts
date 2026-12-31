@@ -1,11 +1,17 @@
-import type { Reply } from '../../src/index.js'
+import type { Reply, Upload, UploadIntent, VerificationActions } from '../../src/index.js'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ApiError, verifyWebhook } from '../../src/index.js'
-import { loadSandboxScenario, runSandboxOperator, sandboxUpload } from './sandbox.js'
+import {
+    ApiError,
+    serializeOrder,
+    serializePayout,
+    TransportError,
+    verifyWebhook,
+} from '../../src/index.js'
+import { loadSandboxScenario, parsePrivateJson, runSandboxOperator, sandboxUpload } from './sandbox.js'
 
 const credentialsPath = process.env.IEX_SDK_SANDBOX_CREDENTIALS
 
@@ -48,6 +54,59 @@ function operationMethods(): Record<string, string> {
 }
 
 /**
+ * Exercise each public numbered iterator within the existing GET request budget.
+ * Returning the first reply closes the iterator and keeps the operation's trace
+ * metadata available for the common read checks, even when the collection is empty.
+ */
+async function firstNumberedPage<T>(pages: AsyncIterable<Reply<T>>): Promise<Reply<T>> {
+    for await (const page of pages) {
+        const position = page.meta.pagination
+        assert.ok(position?.mode === 'page', 'Expected a numbered page')
+        assert.equal(position.current_page, 1)
+        return page
+    }
+    assert.fail('The iterator did not return the first page')
+}
+
+/**
+ * Convert the synthetic XTS amounts to a common decimal scale for exact subtraction.
+ * Keep every significant digit and reject excessive precision instead of rounding a debit.
+ */
+function xtsUnits(amount: string): bigint {
+    assert.ok(/^\d+(?:\.\d+)?$/u.test(amount), 'Expected a nonnegative decimal balance')
+    const [whole, fraction = ''] = amount.split('.')
+    const significant = fraction.replace(/0+$/u, '')
+    assert.ok(whole && significant.length <= 18, 'Unexpected precision in the XTS fixture')
+    return BigInt(whole + significant.padEnd(18, '0'))
+}
+
+/**
+ * Confirm that the server recorded the exact photo and its original metadata.
+ * Compare the checksum as a boolean so a failed assertion never prints a file fingerprint.
+ */
+function assertCommittedPhoto(intent: UploadIntent, id: string, photo: Upload): void {
+    assert.equal(intent.uuid, id)
+    assert.equal(intent.status, 'committed')
+    assert.ok(intent.committed_at)
+    assert.equal(intent.file.original_name, photo.filename)
+    assert.equal(intent.file.mime, photo.contentType)
+    assert.equal(intent.file.size, photo.size)
+    const checksum = createHash('sha256').update(photo.bytes).digest('hex')
+    assert.ok(intent.file.checksum === checksum, 'The stored photo checksum differs from the upload')
+}
+
+/**
+ * Check the next actions a verification UI would show before and after approval.
+ * Both records go directly from pending to approved, so neither should permit resubmission.
+ */
+function assertReviewState(actions: VerificationActions, expected: 'pending' | 'approved'): void {
+    assert.equal(actions.status.key, expected)
+    assert.equal(actions.status.is_final_approved, expected === 'approved')
+    assert.equal(actions.allowed_actions.wait_review.allowed, expected === 'pending')
+    assert.equal(actions.allowed_actions.resubmit_after_reject.allowed, false)
+}
+
+/**
  * Exercises SDK operations against a freshly seeded test partner on loopback.
  * The private runner creates a new partner for each invocation because approval,
  * payout, review, and order operations deliberately advance fixture state.
@@ -59,6 +118,7 @@ test(
         assert.ok(credentialsPath)
         const scenario = loadSandboxScenario(credentialsPath)
         const { client, credentials } = scenario
+        const canceledOrderIds: number[] = []
         const references: {
             fromCurrencyId?: number
             toCurrencyId?: number
@@ -72,10 +132,13 @@ test(
 
         await t.test('public and signed platform reads', async () => {
             const publicPing = await client.system.check()
-            const privatePing = await client.system.authenticate()
+            const correlationId = randomUUID()
+            const privatePing = await client.system.authenticate({ locale: 'en', correlationId })
             assert.equal(publicPing.status, 200)
             assert.equal(publicPing.data.status, 'ok')
             assert.equal(privatePing.data.site_name, publicPing.data.site_name)
+            assert.equal(privatePing.meta.correlation_id, correlationId)
+            assert.equal(privatePing.headers.get('x-correlation-id'), correlationId)
 
             const [publicContracts, contracts, health, profile] = await Promise.all([
                 client.registry.publicContracts(),
@@ -106,12 +169,14 @@ test(
                 credentials.route_field_id,
                 fieldUpload,
             )
-            assert.ok(field.data.file.token)
+            assert.ok(field.data.file.token, 'The field upload did not issue a file token')
+            assert.equal(field.data.file.extension, 'csv')
             assert.equal(field.data.file.size_bytes, fieldUpload.size)
 
             const quote = await client.exchange.quote({ route_id: credentials.route_id, amount: '10' })
             assert.equal(quote.data.quote.amounts.give, '10')
             assert.equal(quote.data.quote.amounts.receive, '12.5')
+            assert.equal(quote.data.snapshot.route_id, credentials.route_id)
             assert.ok(quote.data.snapshot.hash)
 
             const orderInput = {
@@ -124,15 +189,23 @@ test(
             }
             const preflight = await client.exchange.preflight(orderInput)
             assert.equal(preflight.data.preflight.can_create_order, true)
+            assert.equal(preflight.data.preflight.snapshot.route_id, credentials.route_id)
             assert.equal(preflight.data.preflight.quote.amounts.receive, '12.5')
 
             const orderKey = `ts-order-${randomUUID()}`
-            const original = await client.exchange.submit(orderInput, orderKey)
-            const replay = await client.exchange.submit(orderInput, orderKey)
+            const savedOrder = serializeOrder(orderInput)
+            const original = await client.exchange.submit(savedOrder, orderKey)
+            const replay = await client.exchange.submit(savedOrder, orderKey)
             assert.equal(original.status, 201)
+            assert.equal(original.replayed, false)
+            assert.equal(replay.replayed, true)
+            assert.notEqual(replay.meta.request_id, original.meta.request_id)
             assert.equal(replay.data.order.id, original.data.order.id)
-            assert.equal(replay.headers.get('idempotency-replayed'), 'true')
-            assert.equal(original.data.order.amounts.receive, '12.5')
+            assert.equal(replay.data.order.public_id, original.data.order.public_id)
+            assert.equal(replay.data.order.tracking_id, original.data.order.tracking_id)
+            assert.equal(original.data.order.direction.id, credentials.route_id)
+            assert.equal(original.data.order.amounts.give, quote.data.quote.amounts.give)
+            assert.equal(original.data.order.amounts.receive, quote.data.quote.amounts.receive)
             const order = original.data.order.tracking_id
             assert.ok(order)
             assert.equal((await client.orders.find(order)).data.id, original.data.order.id)
@@ -149,12 +222,29 @@ test(
             const receiptKey = `ts-receipt-${randomUUID()}`
             const receipt = await client.payments.attachReceipt(order, receiptFile, receiptKey)
             const receiptReplay = await client.payments.attachReceipt(order, receiptFile, receiptKey)
-            const receipts = await client.payments.receipts(order, { limit: 1 })
             assert.equal(receipt.status, 201)
+            assert.equal(receipt.replayed, false)
+            assert.equal(receipt.data.receipt.size_bytes, receiptFile.size)
+            assert.equal(receipt.data.receipt.mime_type, receiptFile.contentType)
             assert.equal(receiptReplay.data.receipt.id, receipt.data.receipt.id)
-            assert.equal(receiptReplay.headers.get('idempotency-replayed'), 'true')
+            assert.equal(receiptReplay.replayed, true)
+
+            const secondReceipt = await client.payments.attachReceipt(
+                order,
+                sandboxUpload(scenario.receiptFile, 'synthetic-second-receipt.pdf', 'application/pdf'),
+                `ts-receipt-${randomUUID()}`,
+            )
+            assert.equal(secondReceipt.replayed, false)
+            assert.ok(secondReceipt.data.receipt.id > receipt.data.receipt.id)
+            const receipts = await client.payments.receipts(order, { limit: 1 })
             assert.equal(receipts.data.receipts.length, 1)
             assert.equal(receipts.data.receipts[0]?.id, receipt.data.receipt.id)
+            const afterId = receipts.data.next_after_id
+            assert.equal(afterId, receipt.data.receipt.id)
+            const remaining = await client.payments.receipts(order, { after_id: afterId, limit: 1 })
+            assert.equal(remaining.data.receipts.length, 1)
+            assert.equal(remaining.data.receipts[0]?.id, secondReceipt.data.receipt.id)
+            assert.equal(remaining.data.next_after_id, null)
 
             const simulated = await client.exchange.simulate({
                 route_id: credentials.route_id,
@@ -167,6 +257,10 @@ test(
             assert.equal(simulated.data.simulation.will_create_order, false)
             assert.equal(simulated.data.simulation.created_task_id, null)
             assert.equal(simulated.data.simulation.preflight.can_create_order, true)
+            assert.equal(
+                simulated.data.simulation.preflight.quote.amounts.receive,
+                quote.data.quote.amounts.receive,
+            )
         })
 
         await t.test('both order cancellation routes', async () => {
@@ -187,34 +281,91 @@ test(
             const byDelete = await client.orders.cancelByDelete(secondOrder)
             assert.equal(byPost.data.order.id, first.data.order.id)
             assert.equal(byDelete.data.order.id, second.data.order.id)
+            assert.equal(byPost.data.order.status.key, 'canceled_by_user')
+            assert.equal(byDelete.data.order.status.key, 'canceled_by_user')
             assert.equal((await client.orders.find(firstOrder)).data.status.key, 'canceled_by_user')
             assert.equal((await client.orders.find(secondOrder)).data.status.key, 'canceled_by_user')
+            canceledOrderIds.push(second.data.order.id, first.data.order.id)
         })
 
-        await t.test('bounded cursor traversal returns distinct orders and server metadata', async () => {
-            const seen = new Set<number>()
-            const pages = client.history.pages(
-                { pagination: 'cursor', sort: '-id', per_page: 1 },
-                { maxPages: 2 },
+        await t.test('canceled history traversal resumes from its last committed cursor', async () => {
+            // These two statuses select exactly the two canceled orders and the seeded
+            // completed order. A missing filter on any page would include pending orders.
+            const query = { filter: { status: ['canceled_by_user', 'completed'] }, per_page: 1 }
+            const controller = new AbortController()
+            const initial = client.history.pages(
+                { ...query, pagination: 'cursor', sort: '-id' },
+                { maxPages: 3, signal: controller.signal },
             )
-            for await (const page of pages) {
-                assert.equal(page.meta.pagination?.mode, 'cursor')
+            const first = await initial.next()
+            assert.ok(!first.done, 'Expected the most recent canceled order')
+            const start = first.value.meta.pagination
+            assert.ok(start?.mode === 'cursor')
+            assert.equal(start.per_page, 1)
+            assert.ok(start.cursor === null, 'Unexpected starting cursor')
+            assert.deepEqual(start.sort, ['-id'])
+            assert.equal(start.has_more, true)
+            assert.ok(start.next_cursor, 'Missing continuation after the first order')
+            assert.equal(first.value.data.length, 1)
+            assert.equal(first.value.data[0]?.id, canceledOrderIds[0])
+            assert.equal(first.value.data[0]?.status.key, 'canceled_by_user')
+            controller.abort()
+            await assert.rejects(
+                initial.next(),
+                (error: unknown) => error instanceof TransportError && error.reason === 'aborted',
+            )
+
+            // A fresh iterator must recover both the pagination mode and direction
+            // from the cursor, while the caller supplies the original filters.
+            let checkpoint: string | null = start.next_cursor
+            const resumed = client.history.pages({ ...query, cursor: checkpoint }, { maxPages: 2 })
+            let count = 0
+            for await (const page of resumed) {
+                const position = page.meta.pagination
+                assert.ok(position?.mode === 'cursor')
+                assert.ok(position.cursor === checkpoint, 'The cursor did not resume at the saved position')
+                assert.equal(position.per_page, 1)
+                assert.deepEqual(position.sort, ['-id'])
                 assert.equal(page.data.length, 1)
                 const order = page.data[0]
                 assert.ok(order)
-                seen.add(order.id)
+                if (count === 0) {
+                    assert.equal(order.id, canceledOrderIds[1])
+                    assert.equal(order.status.key, 'canceled_by_user')
+                    assert.equal(position.has_more, true)
+                    assert.ok(position.next_cursor, 'Missing continuation for the completed order')
+                } else {
+                    assert.equal(order.tracking_id, credentials.review_order_tracking_id)
+                    assert.equal(order.status.key, 'completed')
+                    assert.equal(position.has_more, false)
+                }
+                checkpoint = position.next_cursor
+                count++
             }
-            assert.equal(seen.size, 2)
+            assert.equal(count, 2)
+            assert.ok(checkpoint === null, 'The final order must end the traversal')
         })
 
         await t.test('manual identity approval', async () => {
             const requirements = await client.verification.identityForm()
             assert.equal(requirements.data.requirements.mode, 'manual')
+            assert.equal(requirements.data.requirements.current.key, 'not_submitted')
+            assert.ok(
+                requirements.data.requirements.form?.fields.some(
+                    (field) => field.key === 'full_name' && field.type === 'input' && field.required,
+                ),
+                'The identity form must advertise the required full name',
+            )
             const created = await client.verification.submitIdentity({
                 fields: { full_name: 'Synthetic TypeScript SDK applicant' },
             })
             const identityId = created.data.verification.uuid
             assert.ok(identityId)
+            assert.equal(created.data.verification.status.key, 'pending')
+            assertReviewState(
+                (await client.verification.identityActions(identityId)).data.actions,
+                'pending',
+            )
             references.identityId = identityId
             runSandboxOperator(scenario, 'approve-identity', credentials.partner, identityId)
 
@@ -223,13 +374,18 @@ test(
                 client.verification.identityActions(identityId),
             ])
             assert.equal(identity.data.verification.status.key, 'approved')
-            assert.equal(actions.status, 200)
+            assert.equal(identity.data.verification.id, created.data.verification.id)
+            assertReviewState(actions.data.actions, 'approved')
         })
 
         await t.test('card upload, verification, and provider payment confirmation', async () => {
             const order = credentials.card_order_tracking_id
             const before = await client.payments.instructions(order)
             assert.equal(before.data.payment_instructions.status, 'verification_required')
+            assert.ok(
+                before.data.payment_instructions.details === null,
+                'Payment details must wait for card approval',
+            )
             const intent = await client.files.begin({
                 purpose: 'card_verification',
                 resource_type: 'order',
@@ -237,13 +393,13 @@ test(
             })
             const intentId = intent.data.upload_intent.uuid
             assert.ok(intentId)
+            assert.equal(intent.data.upload_intent.purpose, 'card_verification')
+            assert.equal(intent.data.upload_intent.status, 'pending')
             references.uploadIntentId = intentId
-            const committed = await client.files.commit(
-                intentId,
-                sandboxUpload(scenario.cardFile, 'synthetic-card.jpg', 'image/jpeg'),
-            )
-            assert.equal(committed.data.upload_intent.status, 'committed')
-            assert.equal((await client.files.status(intentId)).data.upload_intent.uuid, intentId)
+            const photo = sandboxUpload(scenario.cardFile, 'synthetic-card.jpg', 'image/jpeg')
+            assert.ok(intent.data.upload_intent.max_bytes >= photo.size)
+            const committed = await client.files.commit(intentId, photo)
+            assertCommittedPhoto(committed.data.upload_intent, intentId, photo)
 
             const created = await client.verification.submitCard({
                 order,
@@ -253,6 +409,12 @@ test(
             })
             const cardId = created.data.verification.uuid ?? created.data.verification.id
             assert.ok(cardId)
+            assert.equal(created.data.verification.status.key, 'pending')
+            const consumed = await client.files.status(intentId)
+            assert.equal(consumed.data.upload_intent.uuid, intentId)
+            assert.equal(consumed.data.upload_intent.status, 'consumed')
+            assert.ok(consumed.data.upload_intent.consumed_at)
+            assertReviewState((await client.verification.cardActions(cardId)).data.actions, 'pending')
             references.cardId = cardId
             runSandboxOperator(scenario, 'approve-card', credentials.partner, order)
             const [card, actions] = await Promise.all([
@@ -260,16 +422,25 @@ test(
                 client.verification.cardActions(cardId),
             ])
             assert.equal(card.data.verification.status.key, 'approved')
-            assert.equal(actions.status, 200)
+            assert.equal(card.data.verification.id, created.data.verification.id)
+            assertReviewState(actions.data.actions, 'approved')
 
             const prepared = await client.payments.prepare(order)
             const ready = await client.payments.instructions(order)
             assert.equal(prepared.data.payment_instructions.tracking_id, order)
+            assert.ok(
+                prepared.data.payment_instructions.details === null,
+                'Preparation must withhold payment details',
+            )
             assert.equal(ready.data.payment_instructions.status, 'ready')
-            assert.ok(ready.data.payment_instructions.details)
+            assert.equal(ready.data.payment_instructions.mode, 'requisites')
+            assert.ok(ready.data.payment_instructions.details?.account, 'Missing approved payment account')
 
-            await client.orders.confirm(order, { type: 'paid' })
-            assert.equal((await client.payments.status(order)).data.payment.provider_confirmed, false)
+            const declared = await client.orders.confirm(order, { type: 'paid' })
+            assert.equal(declared.data.order.status.key, 'waiting_handle')
+            const waiting = await client.payments.status(order)
+            assert.equal(waiting.data.payment.provider_confirmed, false)
+            assert.equal(waiting.data.payment.provider_confirmed_at, null)
             runSandboxOperator(scenario, 'accept-payment', credentials.partner, order)
             const accepted = await client.payments.status(order)
             assert.equal(accepted.data.payment.provider_confirmed, true)
@@ -280,6 +451,7 @@ test(
             const linkedPath = process.env.IEX_SDK_SANDBOX_ORDER_SUBMISSION_CREDENTIALS
             assert.ok(linkedPath, 'The linked-order fixture path is required')
             const linked = loadSandboxScenario(linkedPath)
+            assert.notEqual(linked.credentials.owner_id, credentials.owner_id)
             const order = linked.credentials.card_order_tracking_id
             const requirements = await linked.client.verification.forOrder(order)
             assert.equal(requirements.data.requirements.card.required, true)
@@ -290,11 +462,10 @@ test(
                 resource_id: order,
             })
             const intentId = intent.data.upload_intent.uuid
-            const committed = await linked.client.files.commit(
-                intentId,
-                sandboxUpload(linked.cardFile, 'synthetic-linked-card.jpg', 'image/jpeg'),
-            )
-            assert.equal(committed.data.upload_intent.status, 'committed')
+            assert.equal(intent.data.upload_intent.status, 'pending')
+            const photo = sandboxUpload(linked.cardFile, 'synthetic-linked-card.jpg', 'image/jpeg')
+            const committed = await linked.client.files.commit(intentId, photo)
+            assertCommittedPhoto(committed.data.upload_intent, intentId, photo)
 
             const submitted = await linked.client.verification.submit(order, {
                 card: {
@@ -305,12 +476,17 @@ test(
             })
             assert.equal(submitted.status, 200)
             assert.ok('card' in submitted.data.submitted && submitted.data.submitted.card)
+            assert.equal(submitted.data.submitted.card.status.key, 'pending')
+            assert.equal(submitted.data.requirements.card.current.key, 'pending')
             assert.equal((await linked.client.files.status(intentId)).data.upload_intent.status, 'consumed')
         })
 
         await t.test('partner payout preview and replay', async () => {
             const methods = await client.payouts.methods()
             assert.ok(methods.data.balance.can_request)
+            assert.equal(methods.data.balance.currency, 'XTS')
+            const initialBalance = xtsUnits(methods.data.balance.available)
+            assert.equal(initialBalance, xtsUnits('100'))
             assert.ok(
                 methods.data.methods.some(
                     (method) =>
@@ -325,23 +501,35 @@ test(
             }
             const preview = await client.payouts.preview(input)
             assert.equal(preview.data.preview.amount.requested, input.amount)
+            assert.equal(preview.data.preview.currency.id, input.currency_id)
+            assert.equal(preview.data.preview.amount.base_currency, methods.data.balance.currency)
+            const debit = xtsUnits(preview.data.preview.amount.base)
+            assert.equal(debit, xtsUnits(input.amount))
 
             const key = `ts-payout-${randomUUID()}`
-            const created = await client.payouts.request(input, key)
+            const savedPayout = serializePayout(input)
+            const created = await client.payouts.request(savedPayout, key)
             references.payoutId = created.data.payout.id
             const afterCreate = await client.payouts.methods()
-            const replay = await client.payouts.request(input, key)
+            const replay = await client.payouts.request(savedPayout, key)
             const afterReplay = await client.payouts.methods()
             assert.equal(created.status, 201)
+            assert.equal(created.replayed, false)
+            assert.equal(created.data.replayed, false)
+            assert.equal(created.data.payout.status, 'pending')
+            assert.equal(created.data.payout.currency?.id, input.currency_id)
+            assert.equal(xtsUnits(created.data.payout.amount.base), debit)
+            assert.equal(created.data.payout.amount.base_currency, methods.data.balance.currency)
             assert.equal(replay.data.payout.id, created.data.payout.id)
             assert.equal(replay.data.payout.amount.base, preview.data.preview.amount.base)
-            assert.ok(replay.headers.get('idempotency-replayed') === 'true' || replay.data.replayed)
-            assert.notEqual(afterCreate.data.balance.available, methods.data.balance.available)
+            assert.ok(replay.replayed || replay.data.replayed)
+            assert.equal(afterCreate.data.balance.currency, methods.data.balance.currency)
+            assert.equal(initialBalance - xtsUnits(afterCreate.data.balance.available), debit)
             assert.equal(afterReplay.data.balance.available, afterCreate.data.balance.available)
-            assert.equal(
-                (await client.payouts.get(created.data.payout.id)).data.payout.id,
-                created.data.payout.id,
-            )
+            const detail = await client.payouts.get(created.data.payout.id)
+            assert.equal(detail.data.payout.id, created.data.payout.id)
+            assert.equal(detail.data.payout.currency?.id, input.currency_id)
+            assert.equal(xtsUnits(detail.data.payout.amount.base), debit)
         })
 
         await t.test('completed order review enters moderation', async () => {
@@ -374,11 +562,15 @@ test(
             const replay = await client.subscriptions.subscribe(request, { key: key })
             const endpoint = created.data.endpoint
             assert.equal(created.status, 201)
-            assert.ok(endpoint.secret)
+            assert.ok(endpoint.secret, 'Missing secret on subscription creation')
             assert.equal(replay.data.endpoint.id, endpoint.id)
-            assert.equal(replay.data.endpoint.secret, endpoint.secret)
-            assert.equal(replay.headers.get('idempotency-replayed'), 'true')
-            assert.equal((await client.subscriptions.get(endpoint.id)).data.endpoint.secret, undefined)
+            assert.ok(
+                replay.data.endpoint.secret === endpoint.secret,
+                'Replay must recover the issued secret',
+            )
+            assert.equal(replay.replayed, true)
+            const lookup = await client.subscriptions.get(endpoint.id)
+            assert.ok(lookup.data.endpoint.secret === undefined, 'A normal lookup must withhold the secret')
 
             const updated = await client.subscriptions.update(endpoint.id, {
                 name: 'Updated synthetic TypeScript subscription',
@@ -391,10 +583,16 @@ test(
             const rotationReplay = await client.subscriptions.rotateSecret(endpoint.id, {
                 key: rotationKey,
             })
-            assert.ok(rotated.data.endpoint.secret)
-            assert.notEqual(rotated.data.endpoint.secret, endpoint.secret)
-            assert.equal(rotationReplay.data.endpoint.secret, rotated.data.endpoint.secret)
-            assert.equal(rotationReplay.headers.get('idempotency-replayed'), 'true')
+            assert.ok(rotated.data.endpoint.secret, 'Missing secret on rotation')
+            assert.ok(
+                rotated.data.endpoint.secret !== endpoint.secret,
+                'Rotation must issue a different secret',
+            )
+            assert.ok(
+                rotationReplay.data.endpoint.secret === rotated.data.endpoint.secret,
+                'Replay must recover the rotated secret',
+            )
+            assert.equal(rotationReplay.replayed, true)
 
             const removed = await client.subscriptions.unsubscribe(endpoint.id)
             assert.equal(removed.data.deleted, true)
@@ -416,6 +614,7 @@ test(
             )
             assert.equal(queued.data.event.type, 'api.test')
             assert.equal(queued.data.deliveries.length, 1)
+            assert.equal(queued.data.deliveries[0]?.endpoint_id, fixture.id)
             const eventId = queued.data.event.id
             const deliveryId = queued.data.deliveries[0]?.id
             assert.ok(deliveryId)
@@ -431,13 +630,16 @@ test(
                 client.notifications.delivery(deliveryId),
             ])
             assert.equal(event.data.event.id, eventId)
+            assert.equal(delivery.data.delivery.id, deliveryId)
+            assert.equal(delivery.data.delivery.event?.id, eventId)
+            assert.equal(delivery.data.delivery.endpoint?.id, fixture.id)
             assert.equal(delivery.data.delivery.status, 'succeeded')
             assert.equal(delivery.data.delivery.signature_version, 'v2')
 
             const rows = readFileSync(scenario.captureFile, 'utf8').split('\n').filter(Boolean)
             let found = false
             for (const row of rows) {
-                const captured: unknown = JSON.parse(row)
+                const captured = parsePrivateJson(row)
                 if (typeof captured !== 'object' || captured === null || Array.isArray(captured)) continue
                 const body = 'body' in captured ? captured.body : undefined
                 const headers = 'headers' in captured ? captured.headers : undefined
@@ -445,19 +647,16 @@ test(
                     continue
                 }
                 const rawBody = Buffer.from(body, 'utf8')
-                const verified = verifyWebhook(rawBody, headers, {
+                const verified = client.notifications.verifyWebhook(rawBody, headers, {
                     secret: fixture.secret,
                 })
                 if (verified?.id !== eventId) continue
                 assert.equal(verified.type, 'api.test')
+                assert.equal(verified.test, true)
                 assert.equal(verified.sample_of, 'order.payment_received')
                 assert.equal(verified.payload_version, 'v2')
-                assert.equal(
-                    verifyWebhook(Buffer.from(`${body} `), headers, {
-                        secret: fixture.secret,
-                    }),
-                    null,
-                )
+                const altered = verifyWebhook(Buffer.from(`${body} `), headers, { secret: fixture.secret })
+                assert.ok(altered === null, 'Changing the captured HTTP bytes must invalidate the event')
                 found = true
                 break
             }
@@ -506,14 +705,18 @@ test(
                 getPrivateScopes: () => client.system.scopes(),
                 getPrivateUsage: () => client.system.usage(),
                 getPrivateWebhooks: () => client.subscriptions.list(),
-                getPrivateWebhooksEvents: () => client.notifications.events(),
+                getPrivateWebhooksEvents: () =>
+                    firstNumberedPage(client.notifications.eventPages({}, { maxPages: 1 })),
                 getPrivateWebhooksEventsByEvent: () => client.notifications.event(eventId),
-                getPrivateWebhooksDeliveries: () => client.notifications.deliveries(),
+                getPrivateWebhooksDeliveries: () =>
+                    firstNumberedPage(client.notifications.deliveryPages({}, { maxPages: 1 })),
                 getPrivateWebhooksDeliveriesByDelivery: () => client.notifications.delivery(deliveryId),
                 getPrivateWebhooksByWebhook: () => client.subscriptions.get(endpoint),
                 getPrivateClient: () => client.account.profile(),
-                getPrivateExchangePaymentSystems: () => client.catalog.paymentSystems(),
-                getPrivateExchangeRoutes: () => client.catalog.routes(),
+                getPrivateExchangePaymentSystems: () =>
+                    firstNumberedPage(client.catalog.paymentSystemPages({}, { maxPages: 1 })),
+                getPrivateExchangeRoutes: () =>
+                    firstNumberedPage(client.catalog.routePages({}, { maxPages: 1 })),
                 getPrivateExchangeRoutesByRoute: () => client.catalog.route(route),
                 getPrivateExchangeRoutesDetails: () =>
                     client.catalog.resolve({
@@ -543,16 +746,19 @@ test(
                 getPrivateVerificationsCardsByVerification: () => client.verification.card(cardId),
                 getPrivateVerificationsCardsByVerificationActions: () =>
                     client.verification.cardActions(cardId),
-                getPrivateReviews: () => client.account.reviews(),
+                getPrivateReviews: () => firstNumberedPage(client.account.reviewPages({}, { maxPages: 1 })),
                 getPrivateOrdersStatuses: () => client.history.statuses(),
                 getPrivateOrders: () => client.history.list(),
                 getPrivateOrdersByOrder: () => client.history.get(order),
                 getPrivatePartner: () => client.partners.profile(),
                 getPrivatePartnerStatistics: () => client.partners.statistics(),
-                getPrivatePartnerReferrals: () => client.partners.referrals(),
-                getPrivatePartnerExchanges: () => client.partners.exchanges(),
+                getPrivatePartnerReferrals: () =>
+                    firstNumberedPage(client.partners.referralPages({}, { maxPages: 1 })),
+                getPrivatePartnerExchanges: () =>
+                    firstNumberedPage(client.partners.exchangePages({}, { maxPages: 1 })),
                 getPrivatePartnerPayoutMethods: () => client.payouts.methods(),
-                getPrivatePartnerPayouts: () => client.payouts.list(),
+                getPrivatePartnerPayouts: () =>
+                    firstNumberedPage(client.payouts.pages({}, { maxPages: 1 })),
                 getPrivatePartnerPayoutsByPayout: () => client.payouts.get(payoutId),
                 getPrivateExchangeOrdersByOrderStatusSummary: () => client.orders.summary(order),
                 getPrivateExchangeOrdersByOrderPaymentStatus: () => client.payments.status(order),
