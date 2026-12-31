@@ -1,6 +1,6 @@
-# iEXExchanger for TypeScript
+# iEXExchanger TypeScript SDK
 
-Use Public API v3 from a Node.js service. Quote an exchange, validate an order, collect payment instructions and follow status changes. The package also exposes a standalone v2 webhook verifier.
+Get exchange quotes, create orders and track payments with Public API v3.
 
 [API reference](docs/api.md) · [Integration guide](docs/workflows.md) · [Examples on GitHub](https://github.com/iexexchanger/exchanger-sdk-typescript/tree/main/examples)
 
